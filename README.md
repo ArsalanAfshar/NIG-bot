@@ -7,6 +7,8 @@ sdk: gradio
 sdk_version: 4.44.1
 app_file: omni_bot/app.py
 pinned: false
+short_description: ربات تلگرام ویرایش تصویر Omni (ZeroGPU)
+suggested_hardware: zero-a10g
 ---
 
 # ربات ویرایش تصویر Omni (Qwen-Image 2.1)
@@ -87,17 +89,26 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 
 ✅ **بررسی:** دو مقدار را جایی امن ذخیره کرده باشید (نه در چت).
 
-### مرحله ۴: ساخت Space جدید
+### مرحله ۴: ساخت Space جدید (ZeroGPU)
+
+> **نکته مهم درباره‌ی هزینه:** ساخت Space با SDK **Gradio** روی سخت‌افزار **CPU basic** برای حساب‌های رایگان
+> دیگر رایگان نیست و به اشتراک PRO یا پرداخت نیاز دارد. اما هر حساب شخصی رایگانِ «سالم»
+> (ایمیل تأییدشده و قدیمی‌تر از ۳۰ روز) می‌تواند **تا ۲ Space روی ZeroGPU** را رایگان اجرا کند.
+> پس این ربات را روی **ZeroGPU** می‌سازیم؛ در این حالت خودِ Space به GPU نیاز ندارد و
+> سهمیه‌ی GPU هم مصرف نمی‌شود (تابع `@spaces.GPU` در `omni_bot/app.py` عمداً بی‌استفاده است
+> و فقط برای اینکه ZeroGPU هنگام بالا آمدن، Space را رد نکند).
 
 ۱. در Hugging Face روی **New Space** بزنید. نام مثلاً `omni-bot` را بگذارید.
-۲. SDK را **Gradio** انتخاب کنید و Hardware را **CPU basic (رایگان)** بگذارید.
-۳. فایل‌های این پوشه را در Space آپلود کنید. ساختار باید این‌گونه باشد:
+۲. SDK را **Gradio** انتخاب کنید و در بخش Hardware گزینه‌ی **ZeroGPU** را انتخاب کنید
+   (نام فنی‌اش `zero-a10g` است).
+۳. فایل‌های این مخزن را در Space بگذارید. ساختار باید در ریشه‌ی Space این‌گونه باشد:
 ```
 README.md          ← همین فایل (با بخش YAML بالای آن)
 requirements.txt
 omni_bot/          ← کل پوشه‌ی omni_bot
 ```
-۴. در Space، در **Settings → Variables and secrets** این مقادیر را به‌صورت **Secret** اضافه کنید:
+   ساده‌ترین راه: از ویندوز در پوشه‌ی همین مخزن دستور `hf upload` را بزنید (بخش «ارسال سریع از ویندوز»).
+۴. **قبل از Restart**، در Space به **Settings → Variables and secrets** بروید و این مقادیر را به‌صورت **Secret** اضافه کنید:
 
 | نام | مقدار |
 |---|---|
@@ -108,8 +119,17 @@ omni_bot/          ← کل پوشه‌ی omni_bot
 | `STORE_DATASET` | مثلاً `username/omni-bot-store` |
 
 ۵. اختیاری: `OMNI_RESERVE_SECONDS` (پیش‌فرض ۱۲۰) و `OMNI_API_NAME` (پیش‌فرض `/infer`).
+۶. Space را **Restart** کنید (Settings → Restart) تا Secretها و کد اعمال شوند.
 
 ✅ **بررسی:** Space وضعیت **Running** بگیرد و صفحه‌ی آن «وضعیت ربات: در حال راه‌اندازی» یا «متوقف شد» (بدون خطا) نشان دهد. اگر خطا دیدید، متن آن را در صفحه ببینید.
+
+> اگر هنگام ساخت Space پیام پرداخت/402 گرفتید، یعنی حساب HF شما شرط «سالم بودن» (ایمیل تأییدشده و
+> حداقل ۳۰ روز از ساخت حساب) را ندارد یا سهمیه‌ی ۲ Space رایگان ZeroGPU پر شده است. در آن صورت
+> باید اشتراک PRO بگیرید یا از حساب قدیمی‌تر استفاده کنید.
+>
+> اگر Space را قبلاً (روی CPU basic) ساخته‌ای و پیام 402 گرفته‌ای، لازم نیست از اول بسازی: در همان
+> Space به Settings → Hardware برو و **ZeroGPU** را انتخاب کن (یا در cmd:
+> `hf spaces settings <user>/<space> --hardware zero-a10g`).
 
 ### مرحله ۵: فعال‌سازی مدیر
 
@@ -162,6 +182,67 @@ omni_bot/          ← کل پوشه‌ی omni_bot
 ۳. در Dataset، فایل `omni_store.enc.json` را ببینید.
 
 ✅ **بررسی:** توکن‌ها، تمپلیت‌ها و دسترسی مدیر بعد از Restart باقی باشند.
+
+---
+
+## ارسال سریع از ویندوز (cmd) به Space
+
+بعد از ساخت Space در مرحله ۴، هر بار که کد در شاخه‌ی `main` گیت‌هاب عوض شد، با این دستورها
+تغییرات را مستقیم به Space بفرست. فقط **یک بار** پیش‌نیازها را نصب کن:
+
+```bat
+pip install -U huggingface_hub
+hf auth login
+```
+
+(`hf auth login` یک کد یک‌بارمصرف می‌دهد؛ در مرورگر بازش کن و وارد حساب HF شو. اگر توکن داری:
+`hf auth login --token hf_...` — توکن را در چت یا گیت نگذار.)
+
+بعد در cmd داخل پوشه‌ی مخزن (مثلاً `cd /d C:\Users\Arsalan\NIG-bot`) این را بزن:
+
+**گام ۱ — اگر Space را هنوز نساخته‌ای** (اگر ساخته‌ای، از گام ۲ شروع کن):
+
+```bat
+hf repos create ArsalanAfshar/omni-bot --type space --sdk gradio --flavor zero-a10g --public
+```
+
+حتماً `--flavor zero-a10g` را بده؛ بدون آن سخت‌افزار `cpu-basic` انتخاب می‌شود که برای حساب رایگان
+خطای پرداخت (402) می‌دهد. اگر Space را قبلاً روی `cpu-basic` ساخته‌ای، فقط سخت‌افزارش را عوض کن:
+
+```bat
+hf spaces settings ArsalanAfshar/omni-bot --hardware zero-a10g
+```
+
+(معادلش در وب: Space → Settings → Hardware → ZeroGPU.)
+
+**گام ۲ — Secretها** (یا از وب: Space → Settings → Variables and secrets):
+
+```bat
+hf spaces secrets add ArsalanAfshar/omni-bot -s BOT_TOKEN=... -s ADMIN_SECRET=... -s TOKEN_ENCRYPTION_KEY=... -s STORE_HF_TOKEN=... -s STORE_DATASET=ArsalanAfshar/omni-bot-store
+```
+
+**گام ۳ — فرستادن کد از `main` به Space:**
+
+```bat
+git pull
+hf upload ArsalanAfshar/omni-bot . . --repo-type=space --exclude "*.venv*" --exclude "*__pycache__*" --exclude "*.pyc" --exclude "*pytest_cache*" --commit-message "deploy from GitHub main"
+```
+
+- آرگومان اول (`ArsalanAfshar/omni-bot`) نام Space است؛ اگر نام دیگری گذاشتی عوضش کن.
+- آرگومان دوم و سوم (`. .`) یعنی «همه‌ی این پوشه را در ریشه‌ی Space بگذار». (ریشه‌ی این مخزن = ریشه‌ی Space.)
+- پوشه‌ی `.git` خودکار کنار گذاشته می‌شود (نیازی به `--exclude ".git*"` نیست؛ آن حتی `.gitignore` را هم حذف می‌کرد).
+- `.env` هم به‌خاطر `.gitignore` فرستاده نمی‌شود؛ توکن‌ها فقط در Secrets خود Space باشند.
+- بعد از هر آپلود، Space خودش دوباره build می‌شود. اگر Secret اضافه/عوض کردی، یک بار
+  **Settings → Restart** بزن (یا `hf spaces restart ArsalanAfshar/omni-bot`).
+- اگر خواستی فقط یک فایل را بفرستی:
+  `hf upload ArsalanAfshar/omni-bot omni_bot/app.py omni_bot/app.py --repo-type=space`
+- وضعیت و لاگ Space:
+  ```bat
+  hf spaces info ArsalanAfshar/omni-bot
+  hf spaces logs -f ArsalanAfshar/omni-bot
+  ```
+
+> اگر خطای ۴۰۲/پرداخت گرفتی یعنی حساب HF شرط ساخت/اجرای Space روی ZeroGPU را ندارد (بخش مرحله ۴ را ببین).
 
 ---
 
