@@ -1,0 +1,25 @@
+# ——— Python ———
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.venv/
+venv/
+
+# ——— Secrets / env ———
+.env
+.env.*
+!.env.example
+
+# ——— Generated / temp artifacts (فایل‌های موقت تولیدشده) ———
+*.enc.json
+*.result.jpg
+*.result.png
+*.tmp
+*.bak
+
+# ——— OS / editor ———
+.DS_Store
+Thumbs.db

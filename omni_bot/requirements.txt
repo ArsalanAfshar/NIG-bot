@@ -1,0 +1,8 @@
+# وابستگی‌های ربات Omni (Space جداگانه)
+gradio==4.44.1
+aiogram==3.13.1
+pydantic>=2.8,<2.12
+pillow>=10.3.0
+requests>=2.31.0
+huggingface_hub==0.25.2
+cryptography>=42.0.0
