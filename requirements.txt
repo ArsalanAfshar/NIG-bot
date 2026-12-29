@@ -6,3 +6,8 @@ pillow>=10.3.0
 requests>=2.31.0
 huggingface_hub==0.25.2
 cryptography>=42.0.0
+# ZeroGPU: بسته‌ی spaces (روی Space از قبل نصب است؛ برای اجرای محلی هم لازم است)
+spaces
+# قفل نسخه‌ی وب‌سرور برای Gradio 4.44.1 — با starlette جدید صفحه ۵۰۰ می‌دهد
+fastapi==0.115.6
+starlette==0.41.3
