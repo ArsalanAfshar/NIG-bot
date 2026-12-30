@@ -53,7 +53,13 @@ async def choose_token(
     values = await asyncio.gather(*[_read_remaining(tokens[i], quota_fn) for i in candidates])
     rows = list(zip(candidates, values))
     best = select_best(rows, reserve)
-    if best < 0:
-        raise NoQuotaError("هیچ اکانتی سهمیه‌ی کافی ندارد.")
-    remaining = dict(rows)[best]
-    return best, tokens[best], remaining
+    if best >= 0:
+        remaining = dict(rows)[best]
+        return best, tokens[best], remaining
+    # هیچ سهمیه‌ی معلومی بالای رزرو نبود. اگر خواندن سهمیه‌ی همه خطا داده باشد
+    # (مثلاً قطعی موقت شبکه)، «تمام شدن سهمیه» اعلام نمی‌کنیم؛ همان توکن‌ها را
+    # امتحان می‌کنیم تا خود Space تصمیم بگیرد (خطای واقعی سهمیه QuotaExceededError است).
+    unknown = [i for i, r in rows if r < 0]
+    if unknown and all(r < 0 for _i, r in rows):
+        return unknown[0], tokens[unknown[0]], -1
+    raise NoQuotaError("هیچ اکانتی سهمیه‌ی کافی ندارد.")

@@ -14,11 +14,13 @@ store.py — ذخیره‌ی رمزنگاری‌شده‌ی توکن‌های HF
 """
 
 import base64
+import contextlib
 import hashlib
 import json
 import os
 import tempfile
-from typing import Callable, List, Optional, Tuple
+import threading
+from typing import Callable, ContextManager, List, Optional, Tuple
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -103,6 +105,8 @@ class TokenStore:
                 raise StoreError("STORE_HF_TOKEN و STORE_DATASET باید تنظیم شوند.")
             backend = _hf_backend()
         self._load_raw, self._save_raw = backend
+        # همه‌ی دسترسی‌ها یک‌به‌یک انجام می‌شوند (ربات در نخ پس‌زمینه اجرا می‌شود)
+        self._lock = threading.RLock()
         self._plain: List[str] = []
         self._hashes: List[str] = []
         self._admins: set = set()
@@ -163,13 +167,62 @@ class TokenStore:
         }
         self._save_raw(json.dumps(doc, ensure_ascii=False))
 
+    def _snapshot(self) -> tuple:
+        return (
+            list(self._plain),
+            list(self._hashes),
+            set(self._admins),
+            [dict(t) for t in self._templates],
+            dict(self._settings),
+        )
+
+    def _restore(self, snapshot: tuple):
+        (
+            self._plain,
+            self._hashes,
+            self._admins,
+            self._templates,
+            self._settings,
+        ) = snapshot
+
+    def locked(self) -> ContextManager:
+        """دسترسی انحصاری به ذخیره‌سازی (برای پروب دوره‌ای خواندن از Dataset)."""
+        return self._lock
+
+    def reload(self):
+        """خواندن دوباره‌ی فایل ذخیره از Dataset.
+
+        اگر خواندن شکست بخورد، وضعیت فعلی دست‌نخورده می‌ماند تا ربات از کار نیفتد.
+        """
+        with self._lock:
+            snapshot = self._snapshot()
+            try:
+                self._load()
+            except BaseException:
+                self._restore(snapshot)
+                raise
+
+    @contextlib.contextmanager
+    def _mutation(self):
+        """هر تغییر در حافظه را بلافاصله ذخیره می‌کند؛ اگر ذخیره شکست خورد،
+        حافظه به حالت قبلی برمی‌گردد تا چیزی که ذخیره نشده «فعال» به نظر نرسد."""
+        with self._lock:
+            snapshot = self._snapshot()
+            try:
+                yield
+                self._save()
+            except BaseException:
+                self._restore(snapshot)
+                raise
+
     # ———————————————— ادمین‌ها ————————————————
     def is_admin_id(self, user_id: int) -> bool:
-        return int(user_id) in self._admins
+        with self._lock:
+            return int(user_id) in self._admins
 
     def add_admin(self, user_id: int):
-        self._admins.add(int(user_id))
-        self._save()
+        with self._mutation():
+            self._admins.add(int(user_id))
 
     # ———————————————— توکن‌ها ————————————————
     def add(self, token: str) -> bool:
@@ -179,76 +232,92 @@ class TokenStore:
         h = token_hash(token)
         if h in self._hashes:
             return False
-        self._plain.append(token)
-        self._hashes.append(h)
-        self._save()
+        with self._mutation():
+            self._plain.append(token)
+            self._hashes.append(h)
         return True
 
     def add_many(self, tokens: List[str]) -> Tuple[int, int]:
+        """همه را یک‌جا اضافه و یک‌بار ذخیره می‌کند؛ خروجی: (افزوده‌شده، تکراری)."""
         added = skipped = 0
+        new_plain: List[str] = []
+        new_hashes: List[str] = []
         for t in tokens:
-            if not (t or "").strip():
+            t = (t or "").strip()
+            if not t:
                 continue
-            if self.add(t):
-                added += 1
-            else:
+            h = token_hash(t)
+            if h in self._hashes or h in new_hashes:
                 skipped += 1
+                continue
+            new_plain.append(t)
+            new_hashes.append(h)
+            added += 1
+        if added:
+            with self._mutation():
+                self._plain.extend(new_plain)
+                self._hashes.extend(new_hashes)
         return added, skipped
 
     def remove_by_index(self, index: int) -> bool:
         if index < 0 or index >= len(self._plain):
             return False
-        del self._plain[index]
-        del self._hashes[index]
-        self._save()
+        with self._mutation():
+            del self._plain[index]
+            del self._hashes[index]
         return True
 
     def count(self) -> int:
-        return len(self._plain)
+        with self._lock:
+            return len(self._plain)
 
     def plain_tokens(self) -> List[str]:
-        return list(self._plain)
+        with self._lock:
+            return list(self._plain)
 
     # ———————————————— تمپلیت‌ها ————————————————
     def templates(self) -> List[dict]:
-        return [dict(t) for t in self._templates]
+        with self._lock:
+            return [dict(t) for t in self._templates]
 
     def get_template(self, template_id: int) -> Optional[dict]:
-        for t in self._templates:
-            if t["id"] == template_id:
-                return dict(t)
+        with self._lock:
+            for t in self._templates:
+                if t["id"] == template_id:
+                    return dict(t)
         return None
 
     def add_template(self, title: str, prompt: str) -> int:
         new_id = max((t["id"] for t in self._templates), default=0) + 1
-        self._templates.append({"id": new_id, "title": title, "prompt": prompt})
-        self._save()
+        with self._mutation():
+            self._templates.append({"id": new_id, "title": title, "prompt": prompt})
         return new_id
 
     def delete_template(self, template_id: int) -> bool:
-        before = len(self._templates)
-        self._templates = [t for t in self._templates if t["id"] != template_id]
-        if len(self._templates) == before:
+        if not any(t["id"] == template_id for t in self._templates):
             return False
-        self._save()
+        with self._mutation():
+            self._templates = [t for t in self._templates if t["id"] != template_id]
         return True
 
     # ———————————————— تنظیمات ساخت تصویر ————————————————
     def settings(self) -> dict:
         """کپی تنظیمات ذخیره‌شده (فقط کلیدهای ذخیره‌شده؛ پیش‌فرض‌ها در settings.py)."""
-        return dict(self._settings)
+        with self._lock:
+            return dict(self._settings)
 
     def set_setting(self, key: str, value: str):
-        self._settings[str(key)] = str(value)
-        self._save()
+        with self._mutation():
+            self._settings[str(key)] = str(value)
 
     def clear_setting(self, key: str) -> bool:
-        if key not in self._settings:
-            return False
-        del self._settings[key]
-        self._save()
+        with self._lock:
+            if key not in self._settings:
+                return False
+            with self._mutation():
+                del self._settings[key]
         return True
 
     def reset_settings(self):
-        self._settings = {}
-        self._save()
+        with self._mutation():
+            self._settings = {}
