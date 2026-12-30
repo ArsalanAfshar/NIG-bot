@@ -63,6 +63,8 @@ INPUT_TOKENS = "tokens"
 INPUT_TEMPLATE = "template"
 INPUT_NEGATIVE = "negative"
 INPUT_SEED = "seed"
+INPUT_STEPS = "steps"
+INPUT_CFG = "cfg"
 INPUT_TTL_S = 900          # پرسش بی‌جواب بعد از ۱۵ دقیقه بی‌اثر می‌شود
 TYPING_MAX_S = 300         # «در حال تایپ…» بیشتر از ۵ دقیقه فرستاده نمی‌شود
 
@@ -274,6 +276,31 @@ async def _settings_view() -> Tuple[str, Optional[InlineKeyboardMarkup]]:
     return C.settings_text(settings), kb(C.settings_rows(settings))
 
 
+async def _size_view() -> Tuple[str, Optional[InlineKeyboardMarkup]]:
+    settings = await asyncio.to_thread(get_store().settings)
+    return C.size_text(settings), kb(C.size_rows(settings))
+
+
+async def _steps_view() -> Tuple[str, Optional[InlineKeyboardMarkup]]:
+    settings = await asyncio.to_thread(get_store().settings)
+    return C.steps_text(settings), kb(C.steps_rows(settings))
+
+
+async def _cfg_view() -> Tuple[str, Optional[InlineKeyboardMarkup]]:
+    settings = await asyncio.to_thread(get_store().settings)
+    return C.cfg_text(settings), kb(C.cfg_rows(settings))
+
+
+async def _negative_view() -> Tuple[str, Optional[InlineKeyboardMarkup]]:
+    settings = await asyncio.to_thread(get_store().settings)
+    return C.negative_text(settings), kb(C.negative_rows(settings))
+
+
+async def _seed_view() -> Tuple[str, Optional[InlineKeyboardMarkup]]:
+    settings = await asyncio.to_thread(get_store().settings)
+    return C.seed_text(settings), kb(C.seed_rows(settings))
+
+
 async def _status_view() -> Tuple[str, Optional[InlineKeyboardMarkup]]:
     store = get_store()
     count = await asyncio.to_thread(store.count)
@@ -366,23 +393,22 @@ async def _handle_admin_text(m: Message, uid: int, kind: str, text: str, ask: Me
         await _show(ask, await _templates_view())
         await m.answer(C.rtl([C.b(f"✅ تمپلیت {new_id} ثبت شد.")]))
         return
-    if kind == INPUT_NEGATIVE:
-        ok, value = S.parse_setting("negative", text)
+    # ورودی‌های عددی/متنی تنظیمات: مقدار ذخیره و همان صفحه‌ی بخش باز می‌شود
+    if kind in (INPUT_STEPS, INPUT_CFG, INPUT_NEGATIVE, INPUT_SEED):
+        ok, value = S.parse_setting(kind, text)
         if not ok:
+            # خطا را با همان پرسش نشان می‌دهیم تا کاربر بداند چه بخواهد
             await m.answer(C.rtl([C.esc(value)]))
             return
-        await asyncio.to_thread(store.set_setting, "negative", value)
+        await asyncio.to_thread(store.set_setting, kind, value)
         admin_input.pop(uid, None)
-        await _show(ask, await _settings_view())
-        return
-    if kind == INPUT_SEED:
-        ok, value = S.parse_setting("seed", text)
-        if not ok:
-            await m.answer(C.rtl([C.esc(value)]))
-            return
-        await asyncio.to_thread(store.set_setting, "seed", value)
-        admin_input.pop(uid, None)
-        await _show(ask, await _settings_view())
+        view = {
+            INPUT_STEPS: _steps_view,
+            INPUT_CFG: _cfg_view,
+            INPUT_NEGATIVE: _negative_view,
+            INPUT_SEED: _seed_view,
+        }[kind]
+        await _show(ask, await view())
         return
 
 
@@ -431,7 +457,7 @@ async def _on_mode(bot: Bot, q: CallbackQuery, uid: int):
 
 
 ADMIN_CALLBACK_PREFIXES = (
-    "ap", "ast", "as", "tk", "tl", "sz:", "st:", "cf:", "ng:", "sd:", "sr", "xx",
+    "ap", "ast", "as", "tk", "tl", "sz", "st", "cf", "ng", "sd", "sr", "xx",
 )
 
 
@@ -457,47 +483,67 @@ async def _on_admin_callback(q: CallbackQuery, uid: int) -> bool:
             await _show_panel(msg)
         elif data == "ast":
             await _show(msg, await _settings_view())
-        elif data == "as":
-            await _show(msg, await _status_view())
-        elif data == "tk":
-            await _show(msg, await _tokens_view())
-        elif data == "tl":
-            await _show(msg, await _templates_view())
-        elif data.startswith("sz:"):
-            ok, value = S.parse_setting("size", data.split(":", 1)[1])
+        # ——— نسبت تصویر ———
+        elif data == "sz":
+            await _show(msg, await _size_view())
+        elif data.startswith("sz:c:"):
+            ok, value = S.parse_setting("size", data.split(":", 2)[2])
             if ok:
                 await asyncio.to_thread(store.set_setting, "size", value)
-            await _show(msg, await _settings_view())
-        elif data.startswith("st:"):
-            op = data.split(":", 1)[1]
-            current = S.normalize(await asyncio.to_thread(store.settings))["steps"]
-            if op == "d":
-                await asyncio.to_thread(store.clear_setting, "steps")
-                await _show(msg, await _settings_view())
-            elif op in ("+", "-"):
-                value = S.next_steps(current, 1 if op == "+" else -1)
+            await _show(msg, await _size_view())
+        # ——— تعداد Step ———
+        elif data == "st":
+            await _show(msg, await _steps_view())
+        elif data == "st:e":
+            await _ask_admin_input(msg, uid, INPUT_STEPS, C.ASK_ADMIN_STEPS)
+        elif data.startswith("st:s:"):
+            ok, value = S.parse_setting("steps", data.split(":", 2)[2])
+            if ok:
                 await asyncio.to_thread(store.set_setting, "steps", value)
-                await _show(msg, await _settings_view())
-        elif data.startswith("cf:"):
-            op = data.split(":", 1)[1]
-            current = S.normalize(await asyncio.to_thread(store.settings))["cfg"]
-            if op == "d":
-                await asyncio.to_thread(store.clear_setting, "cfg")
-                await _show(msg, await _settings_view())
-            elif op in ("+", "-"):
-                value = S.next_cfg(current, 1 if op == "+" else -1)
+            await _show(msg, await _steps_view())
+        elif data in ("st:+", "st:-"):
+            current = S.normalize(await asyncio.to_thread(store.settings))["steps"]
+            value = S.next_steps(current, 1 if data.endswith("+") else -1)
+            await asyncio.to_thread(store.set_setting, "steps", value)
+            await _show(msg, await _steps_view())
+        elif data == "st:d":
+            await asyncio.to_thread(store.clear_setting, "steps")
+            await _show(msg, await _steps_view())
+        # ——— CFG ———
+        elif data == "cf":
+            await _show(msg, await _cfg_view())
+        elif data == "cf:e":
+            await _ask_admin_input(msg, uid, INPUT_CFG, C.ASK_ADMIN_CFG)
+        elif data.startswith("cf:s:"):
+            ok, value = S.parse_setting("cfg", data.split(":", 2)[2])
+            if ok:
                 await asyncio.to_thread(store.set_setting, "cfg", value)
-                await _show(msg, await _settings_view())
+            await _show(msg, await _cfg_view())
+        elif data in ("cf:+", "cf:-"):
+            current = S.normalize(await asyncio.to_thread(store.settings))["cfg"]
+            value = S.next_cfg(current, 1 if data.endswith("+") else -1)
+            await asyncio.to_thread(store.set_setting, "cfg", value)
+            await _show(msg, await _cfg_view())
+        elif data == "cf:d":
+            await asyncio.to_thread(store.clear_setting, "cfg")
+            await _show(msg, await _cfg_view())
+        # ——— پرامپت منفی ———
+        elif data == "ng":
+            await _show(msg, await _negative_view())
         elif data == "ng:e":
             await _ask_admin_input(msg, uid, INPUT_NEGATIVE, C.ASK_ADMIN_NEGATIVE)
         elif data == "ng:d":
             await asyncio.to_thread(store.clear_setting, "negative")
-            await _show(msg, await _settings_view())
+            await _show(msg, await _negative_view())
+        # ——— Seed ———
+        elif data == "sd":
+            await _show(msg, await _seed_view())
         elif data == "sd:r":
             await asyncio.to_thread(store.set_setting, "seed", "random")
-            await _show(msg, await _settings_view())
+            await _show(msg, await _seed_view())
         elif data == "sd:f":
             await _ask_admin_input(msg, uid, INPUT_SEED, C.ASK_ADMIN_SEED)
+        # ——— بازنشانی همه ———
         elif data == "sr":
             await asyncio.to_thread(store.reset_settings)
             await _show(msg, await _settings_view())
@@ -715,7 +761,7 @@ async def _run_admin_command(m: Message, cmd: str, arg: str, uid: int):
     elif cmd == "set":
         parsed = C.parse_set_args(arg)
         if not parsed:
-            await m.answer(C.SET_FORMAT)
+            await m.answer(C.SET_FORMAT, reply_markup=kb(C.settings_rows(await asyncio.to_thread(store.settings))))
             return
         key, value = parsed
         ok, normalized = S.parse_setting(key, value)
