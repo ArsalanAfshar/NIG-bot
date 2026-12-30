@@ -32,6 +32,7 @@ from aiogram.types import (
 import omni_bot.client as client
 import omni_bot.commands as C
 import omni_bot.config as cfg
+import omni_bot.settings as S
 from omni_bot.router import NoQuotaError, choose_token
 from omni_bot.store import StoreError, TokenStore, mask
 
@@ -119,10 +120,11 @@ async def run_job(message: Message, user_id: int, input_path: str, prompt: str, 
                 idx, token, remaining = await choose_token(
                     tokens, cfg.OMNI_RESERVE_SECONDS, exclude
                 )
+                params = S.resolve(get_store().settings(), input_path, mode)
                 try:
                     await asyncio.to_thread(
                         client.generate, token, prompt, _mode_label(mode),
-                        input_path, out_tmp.name,
+                        input_path, out_tmp.name, params,
                     )
                     done = True
                 except client.QuotaExceededError as e:
@@ -307,10 +309,13 @@ def _add_many_text(content: str) -> str:
 
 async def _run_admin_command(m: Message, cmd: str, arg: str, uid: int):
     if cmd == "status":
+        s_now = S.normalize(get_store().settings())
         await m.answer(_text(
             f"توکن‌ها: {get_store().count()}\n"
             f"تمپلیت‌ها: {len(get_store().templates())}\n"
             f"رزرو هر تولید: {cfg.OMNI_RESERVE_SECONDS} ثانیه\n"
+            f"نسبت تصویر: {s_now['size']}\n"
+            f"steps: {s_now['steps']} | CFG: {s_now['cfg']} | seed: {s_now['seed']}\n"
             f"Space: {cfg.OMNI_SPACE_BASE}"
         ))
     elif cmd == "tokens":
@@ -353,6 +358,27 @@ async def _run_admin_command(m: Message, cmd: str, arg: str, uid: int):
             await m.answer(_text("شماره‌ی تمپلیت نامعتبر است. با /templates فهرست را ببینید."))
             return
         await m.answer(_text("تمپلیت حذف شد."))
+    elif cmd == "settings":
+        await m.answer(C.format_settings(get_store().settings()))
+    elif cmd == "set":
+        parsed = C.parse_set_args(arg)
+        if not parsed:
+            await m.answer(_text("قالب درست: /set <کلید> <مقدار> — مثال: /set size 2:3"))
+            return
+        key, value = parsed
+        ok, normalized = S.parse_setting(key, value)
+        if not ok:
+            await m.answer(_text(normalized))
+            return
+        get_store().set_setting(key, normalized)
+        await m.answer(_text(
+            f"ذخیره شد: {key} = {normalized}\n"
+            + C.format_settings(get_store().settings())
+        ))
+    elif cmd == "reset_settings":
+        get_store().reset_settings()
+        await m.answer(_text("تنظیمات به پیش‌فرض برگشت.") + "\n\n"
+                       + C.format_settings(get_store().settings()))
 
 
 async def main_polling():

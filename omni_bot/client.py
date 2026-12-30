@@ -107,30 +107,45 @@ def upload_image(file_path: str, token: str) -> str:
 
 
 def build_payload(
-    image_server_path: Optional[str], prompt: str, mode_label: str
+    image_server_path: Optional[str],
+    prompt: str,
+    mode_label: str,
+    params: Optional[dict] = None,
 ) -> dict:
     """نام و مقدار پارامترهای endpoint. با تعریف تابع در Space هم‌خوان باشد.
 
     تصویر مرجع: اگر عکس نباشد None می‌شود (تولید از متن).
+    params (از تنظیمات ادمین): size، negative_prompt، steps، true_cfg_scale، seed.
+    کلیدهای steps / true_cfg_scale / seed فقط وقتی فرستاده می‌شوند که در params باشند.
     """
     image = None
     if image_server_path:
         image = {"path": image_server_path, "meta": {"_type": "gradio.FileData"}}
-    return {
+    payload = {
         "prompt": prompt,
         "image": image,
         "mode": mode_label,
         "negative_prompt": cfg.OMNI_NEGATIVE_PROMPT,
         "size": cfg.OMNI_SIZE,
     }
+    for key in ("size", "negative_prompt", "steps", "true_cfg_scale", "seed"):
+        if params and key in params and params[key] is not None:
+            payload[key] = params[key]
+    return payload
 
 
-def start_call(image_server_path: Optional[str], prompt: str, mode_label: str, token: str) -> str:
+def start_call(
+    image_server_path: Optional[str],
+    prompt: str,
+    mode_label: str,
+    token: str,
+    params: Optional[dict] = None,
+) -> str:
     """شروع تولید با ورودی‌های اسم‌دار (call/v2). خروجی: event_id."""
     r = requests.post(
         f"{cfg.OMNI_SPACE_BASE}/gradio_api/call/v2/{_endpoint_path(cfg.OMNI_API_NAME)}",
         headers={**_headers(token), "Content-Type": "application/json"},
-        json=build_payload(image_server_path, prompt, mode_label),
+        json=build_payload(image_server_path, prompt, mode_label, params),
         timeout=CALL_TIMEOUT,
     )
     if _is_quota_status(r):
@@ -213,13 +228,19 @@ def download(image_url: str, token: str, dest_path: str) -> str:
 
 
 def generate(
-    token: str, prompt: str, mode_label: str, input_path: Optional[str], out_path: str
+    token: str,
+    prompt: str,
+    mode_label: str,
+    input_path: Optional[str],
+    out_path: str,
+    params: Optional[dict] = None,
 ) -> Tuple[str, Optional[str]]:
     """
     یک تولید کامل با یک توکن. خروجی: (مسیر فایل خروجی، شناسه‌ی رویداد).
     خطای سهمیه به‌صورت QuotaExceededError بالا می‌آید تا مسیریاب توکن بعدی را امتحان کند.
+    params: تنظیمات ادمین (size، steps، true_cfg_scale، negative_prompt، seed).
     """
     server_path = upload_image(input_path, token) if input_path else None
-    event_id = start_call(server_path, prompt, mode_label, token)
+    event_id = start_call(server_path, prompt, mode_label, token, params)
     image_url = wait_result(event_id, token)
     return download(image_url, token, out_path), event_id

@@ -9,7 +9,8 @@ store.py — ذخیره‌ی رمزنگاری‌شده‌ی توکن‌های HF
 
 فرمت فایل ذخیره‌شده (نسخه ۳):
     {"v": 3, "admins": [...], "templates": [{"id", "title", "prompt"}, ...],
-     "tokens": [{"hash": "...", "enc": "..."}, ...]}
+     "tokens": [{"hash": "...", "enc": "..."}, ...],
+     "settings": {"size": "...", "steps": "...", ...}}
 """
 
 import base64
@@ -106,12 +107,14 @@ class TokenStore:
         self._hashes: List[str] = []
         self._admins: set = set()
         self._templates: List[dict] = []
+        self._settings: dict = {}
         self._load()
 
     # ———————————————— بارگذاری و ذخیره ————————————————
     def _load(self):
         raw = self._load_raw()
         self._plain, self._hashes, self._admins, self._templates = [], [], set(), []
+        self._settings = {}
         if not raw or not raw.strip():
             return
         try:
@@ -143,12 +146,16 @@ class TokenStore:
             {"id": int(t["id"]), "title": str(t["title"]), "prompt": str(t["prompt"])}
             for t in doc.get("templates", [])
         ]
+        saved_settings = doc.get("settings")
+        if isinstance(saved_settings, dict):
+            self._settings = {str(k): str(v) for k, v in saved_settings.items()}
 
     def _save(self):
         doc = {
             "v": 3,
             "admins": sorted(self._admins),
             "templates": self._templates,
+            "settings": dict(self._settings),
             "tokens": [
                 {"hash": h, "enc": self._fk.encrypt(t.encode("utf-8")).decode("utf-8")}
                 for t, h in zip(self._plain, self._hashes)
@@ -225,3 +232,23 @@ class TokenStore:
             return False
         self._save()
         return True
+
+    # ———————————————— تنظیمات ساخت تصویر ————————————————
+    def settings(self) -> dict:
+        """کپی تنظیمات ذخیره‌شده (فقط کلیدهای ذخیره‌شده؛ پیش‌فرض‌ها در settings.py)."""
+        return dict(self._settings)
+
+    def set_setting(self, key: str, value: str):
+        self._settings[str(key)] = str(value)
+        self._save()
+
+    def clear_setting(self, key: str) -> bool:
+        if key not in self._settings:
+            return False
+        del self._settings[key]
+        self._save()
+        return True
+
+    def reset_settings(self):
+        self._settings = {}
+        self._save()
