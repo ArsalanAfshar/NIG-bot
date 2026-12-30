@@ -81,7 +81,7 @@ ADMIN_HELP = rtl([
     "/tokens  توکن‌ها",
     "/templates  تمپلیت‌ها",
     "/status  وضعیت",
-    "/set <کلید> <مقدار>",
+    "/set &lt;کلید&gt; &lt;مقدار&gt;",
     "/reset_settings",
 ])
 
@@ -367,7 +367,7 @@ ADMIN_INPUT_CANCELLED = rtl(["لغو شد."])
 ADMIN_SET_DONE = rtl(["ذخیره شد ✅"])
 
 ADMIN_OFF = rtl(["این قابلیت فعال نیست."])
-ADMIN_NEED_SECRET = rtl(["برای ورود مدیر: /admin <رمز>"])
+ADMIN_NEED_SECRET = rtl(["برای ورود مدیر: /admin &lt;رمز&gt;"])
 ADMIN_BAD_SECRET = rtl(["رمز نادرست است."])
 
 TOKEN_ADDED = rtl([b("✅ توکن افزوده شد.")])
@@ -380,7 +380,7 @@ TEMPLATE_ADD_FORMAT = rtl(["قالب درست:", "/template_add عنوان | پ�
 TEMPLATE_DELETED = rtl([b("🗑 تمپلیت حذف شد.")])
 TEMPLATE_BAD = rtl(["شماره‌ی تمپلیت نامعتبر است. با /templates فهرست را ببین."])
 
-SET_FORMAT = rtl(["قالب درست:", "/set <کلید> <مقدار>", "مثال: /set size 2:3"])
+SET_FORMAT = rtl(["قالب درست:", "/set &lt;کلید&gt; &lt;مقدار&gt;", "مثال: /set size 2:3"])
 SETTINGS_RESET = rtl([b("♻️ تنظیمات به پیش‌فرض برگشت.")])
 
 STORE_ERROR_TITLE = b("خطای ذخیره‌سازی")

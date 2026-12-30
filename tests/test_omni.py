@@ -484,6 +484,91 @@ def test_reload_failure_keeps_state():
     assert store.plain_tokens() == ["hf_keep0001"]
 
 
+# ——————————————— اعتبار HTML همه‌ی متن‌ها (parse_mode=HTML) ———————————————
+_ALLOWED_TAGS = ("<b>", "</b>")
+
+
+def _html_is_valid(text: str) -> bool:
+    """متن باید فقط تگ‌های مجاز داشته باشد و < > & خام نداشته باشد."""
+    rest = text
+    for tag in _ALLOWED_TAGS:
+        rest = rest.replace(tag, "")
+    if "<" in rest or ">" in rest:
+        return False
+    # هر & باید بخشی از یک entity معتبر باشد
+    import re
+
+    return re.search(r"&(?!(lt|gt|amp|quot|#\d+);)", rest) is None
+
+
+def test_every_command_text_is_valid_html():
+    """تلگرام در parse_mode=HTML تگ ناشناخته (مثل <کلید>) را رد می‌کند و پیام ارسال نمی‌شود."""
+    texts = {
+        "USER_HELP": C.USER_HELP,
+        "help_for(False)": C.help_for(False),
+        "help_for(True)": C.help_for(True),
+        "ADMIN_HELP": C.ADMIN_HELP,
+        "SET_FORMAT": C.SET_FORMAT,
+        "TEMPLATE_ADD_FORMAT": C.TEMPLATE_ADD_FORMAT,
+        "ASK_ADMIN_TOKENS": C.ASK_ADMIN_TOKENS,
+        "ASK_ADMIN_TEMPLATE": C.ASK_ADMIN_TEMPLATE,
+        "ASK_ADMIN_NEGATIVE": C.ASK_ADMIN_NEGATIVE,
+        "ASK_ADMIN_SEED": C.ASK_ADMIN_SEED,
+        "ADMIN_CANCEL_HINT": C.ADMIN_CANCEL_HINT,
+        "ADMIN_INPUT_CANCELLED": C.ADMIN_INPUT_CANCELLED,
+        "ADMIN_SET_DONE": C.ADMIN_SET_DONE,
+        "ADMIN_OFF": C.ADMIN_OFF,
+        "ADMIN_NEED_SECRET": C.ADMIN_NEED_SECRET,
+        "ADMIN_BAD_SECRET": C.ADMIN_BAD_SECRET,
+        "TOKEN_ADDED": C.TOKEN_ADDED,
+        "TOKEN_DUPLICATE": C.TOKEN_DUPLICATE,
+        "TOKEN_BAD_PREFIX": C.TOKEN_BAD_PREFIX,
+        "TOKEN_DELETED": C.TOKEN_DELETED,
+        "TOKEN_BAD": C.TOKEN_BAD,
+        "TEMPLATE_DELETED": C.TEMPLATE_DELETED,
+        "TEMPLATE_BAD": C.TEMPLATE_BAD,
+        "SETTINGS_RESET": C.SETTINGS_RESET,
+        "PHOTO_READY": C.PHOTO_READY,
+        "PHOTO_NO_TEMPLATES": C.PHOTO_NO_TEMPLATES,
+        "ASK_PROMPT": C.ASK_PROMPT,
+        "ASK_MODE": C.ASK_MODE,
+        "STATUS_GENERATING": C.STATUS_GENERATING,
+        "RESULT_CAPTION": C.RESULT_CAPTION,
+        "ERR_GENERIC": C.ERR_GENERIC,
+        "ERR_NO_QUOTA": C.ERR_NO_QUOTA,
+        "ERR_NO_TOKENS": C.ERR_NO_TOKENS,
+        "ERR_DOWNLOAD": C.ERR_DOWNLOAD,
+        "NEED_IMAGE": C.NEED_IMAGE,
+        "NEED_IMAGE_AGAIN": C.NEED_IMAGE_AGAIN,
+        "PROMPT_EMPTY": C.PROMPT_EMPTY,
+        "STALE_TEMPLATE": C.STALE_TEMPLATE,
+        "START_WITH_IMAGE": C.START_WITH_IMAGE,
+        "panel": C.panel_text(2, 3, {"size": "2:3", "steps": "12"}),
+        "settings": C.settings_text({"size": "2:3", "steps": "12", "cfg": "4.5",
+                                     "negative": "blurry", "seed": "777"}),
+        "status": C.status_text(2, 3, {}, 120, "https://x.hf.space"),
+        "tokens": C.tokens_text([{"id": 1, "mask": "…1234", "quota": "300s"}], 1),
+        "tokens_empty": C.tokens_text([], 0),
+        "templates": C.templates_text([{"id": 1, "title": "t", "prompt": "p"}]),
+        "templates_empty": C.templates_text([]),
+    }
+    bad = [name for name, text in texts.items() if not _html_is_valid(text)]
+    assert not bad, bad
+
+
+def test_angle_brackets_are_escaped_not_raw():
+    # جای‌نگهدارهای دستور باید entity باشند تا تلگرام پیام را رد نکند
+    assert "&lt; کلید&gt;" not in C.ADMIN_HELP
+    assert "&lt;کلید&gt;" in C.ADMIN_HELP
+    assert "&lt;رمز&gt;" in C.ADMIN_NEED_SECRET
+    assert "&lt;کلید&gt;" in C.SET_FORMAT
+
+
+def test_help_text_with_title_containing_html_is_escaped():
+    out = C.templates_text([{"id": 1, "title": "<کلید>", "prompt": "a < b & c"}])
+    assert _html_is_valid(out)
+
+
 def test_all_user_texts_are_rtl_and_html_free():
     for name in ("USER_HELP", "PHOTO_READY", "PHOTO_NO_TEMPLATES", "ASK_PROMPT", "ASK_MODE",
                  "STATUS_GENERATING", "RESULT_CAPTION", "ERR_GENERIC", "ERR_NO_QUOTA",
