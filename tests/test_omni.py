@@ -15,6 +15,7 @@ import pytest  # noqa: E402
 import omni_bot.client as client  # noqa: E402
 import omni_bot.commands as C  # noqa: E402
 import omni_bot.config as cfg  # noqa: E402
+import omni_bot.settings as S  # noqa: E402
 from omni_bot.router import NoQuotaError, choose_token, select_best  # noqa: E402
 from omni_bot.store import StoreError, TokenStore  # noqa: E402
 
@@ -221,3 +222,114 @@ def test_store_file_is_json_v3():
     doc = json.loads(backend.data)
     assert doc["v"] == 3 and "templates" in doc and "admins" in doc
     assert "hf_zzzz9999" not in backend.data  # توکن به‌صورت رمزنگاری‌شده ذخیره می‌شود
+
+
+# ——————————————— تنظیمات ساخت تصویر ———————————————
+def test_settings_defaults_and_parse():
+    assert S.normalize(None)["size"] == "auto"
+    assert S.parse_setting("size", "2:3") == (True, "2:3")
+    assert S.parse_setting("ratio", "16:9") == (True, "16:9")  # نام جایگزین
+    assert S.parse_setting("size", "5:4")[0] is False
+    assert S.parse_setting("steps", "12") == (True, "12")
+    assert S.parse_setting("steps", "0")[0] is False
+    assert S.parse_setting("steps", "51")[0] is False
+    assert S.parse_setting("steps", "default") == (True, "default")
+    assert S.parse_setting("cfg", "4.5") == (True, "4.5")
+    assert S.parse_setting("cfg", "11")[0] is False
+    assert S.parse_setting("negative", "deformed, blurry") == (True, "deformed, blurry")
+    assert S.parse_setting("negative", "default") == (True, "default")
+    assert S.parse_setting("seed", "random") == (True, "random")
+    assert S.parse_setting("seed", "123") == (True, "123")
+    assert S.parse_setting("seed", "-5")[0] is False
+    assert S.parse_setting("nope", "x")[0] is False
+
+
+def test_pick_closest_size():
+    assert S.pick_closest_size(1.0) == "Square 1:1 (1024x1024)"
+    assert S.pick_closest_size(3 / 4) == "Portrait 2:3 (768x1152)"      # عکس عمودی ۳:۴
+    assert S.pick_closest_size(4 / 3) == "Landscape 3:2 (1152x768)"      # عکس افقی ۴:۳
+    assert S.pick_closest_size(9 / 16) == "Portrait 9:16 (768x1344)"
+    assert S.pick_closest_size(16 / 9) == "Landscape 16:9 (1344x768)"
+    assert S.pick_closest_size(None) == "Square 1:1 (1024x1024)"
+
+
+def test_resolve_size_auto_uses_input_image(tmp_path):
+    from PIL import Image
+
+    p = tmp_path / "portrait.jpg"
+    Image.new("RGB", (768, 1152)).save(p)
+    assert S.resolve_size("auto", str(p)) == "Portrait 2:3 (768x1152)"
+    assert S.resolve_size("auto", None) == cfg.OMNI_SIZE
+    assert S.resolve_size("16:9", str(p)) == "Landscape 16:9 (1344x768)"
+
+
+def test_resolve_sends_mode_defaults_and_overrides(tmp_path):
+    from PIL import Image
+
+    p = tmp_path / "square.png"
+    Image.new("RGB", (512, 512)).save(p)
+
+    turbo = S.resolve({}, str(p), "turbo")
+    assert turbo["size"] == "Square 1:1 (1024x1024)"
+    assert turbo["steps"] == 8 and turbo["true_cfg_scale"] == 1.0
+
+    quality = S.resolve({}, str(p), "quality")
+    assert quality["steps"] == 35 and quality["true_cfg_scale"] == 5.0
+
+    custom = S.resolve(
+        {"size": "2:3", "steps": "12", "cfg": "4.5", "negative": "blurry", "seed": "777"},
+        str(p), "quality",
+    )
+    assert custom["size"] == "Portrait 2:3 (768x1152)"
+    assert custom["steps"] == 12
+    assert custom["true_cfg_scale"] == 4.5
+    assert custom["negative_prompt"] == "blurry"
+    assert custom["seed"] == 777
+
+    rnd = S.resolve({"seed": "random"}, str(p), "turbo")
+    assert 0 <= rnd["seed"] <= S.MAX_SEED
+
+
+def test_build_payload_applies_admin_params():
+    params = {"size": "Portrait 2:3 (768x1152)", "steps": 12, "true_cfg_scale": 4.5, "seed": 7,
+              "negative_prompt": "blurry"}
+    p = client.build_payload(None, "a cat", "Quality - 35 steps (slower)", params)
+    assert p["size"] == "Portrait 2:3 (768x1152)"
+    assert p["steps"] == 12 and p["true_cfg_scale"] == 4.5 and p["seed"] == 7
+    assert p["negative_prompt"] == "blurry"
+    # بدون params، رفتار قبلی حفظ می‌شود
+    old = client.build_payload(None, "a cat", "Turbo")
+    assert old["size"] == cfg.OMNI_SIZE and "steps" not in old
+
+
+def test_store_settings_round_trip():
+    backend = MemoryBackend()
+    s = TokenStore(backend=backend.pair())
+    s.set_setting("size", "2:3")
+    s.set_setting("steps", "12")
+    again = TokenStore(backend=backend.pair())
+    assert again.settings() == {"size": "2:3", "steps": "12"}
+    assert again.clear_setting("steps") is True
+    assert TokenStore(backend=backend.pair()).settings() == {"size": "2:3"}
+    again.reset_settings()
+    assert TokenStore(backend=backend.pair()).settings() == {}
+
+
+def test_settings_commands_are_admin_only():
+    assert "settings" in C.ADMIN_ONLY_CMDS
+    assert "set" in C.ADMIN_ONLY_CMDS
+    assert "reset_settings" in C.ADMIN_ONLY_CMDS
+    text = C.help_for(False)
+    assert "/set " not in text and "/settings" not in text
+
+
+def test_parse_set_args_and_format():
+    assert C.parse_set_args("size 2:3") == ("size", "2:3")
+    assert C.parse_set_args("negative deformed, blurry") == ("negative", "deformed, blurry")
+    assert C.parse_set_args("ratio 16:9") == ("size", "16:9")
+    assert C.parse_set_args("steps") is None
+    assert C.parse_set_args("bogus 1") is None
+    out = C.format_settings({"size": "2:3", "steps": "12"})
+    assert "2:3" in out and "12" in out
+    for line in out.split("\n"):
+        assert line.startswith(C.RLM)
