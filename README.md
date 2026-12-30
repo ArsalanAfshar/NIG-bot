@@ -29,20 +29,26 @@ suggested_hardware: zero-a10g
 
 ---
 
-## ⚠️ وضعیت تأیید نشده (Endpoint مدل)
+## Endpoint مدل (تأییدشده از خود Space)
 
-> **این بخش را تا زمان تأیید نگه دارید.** نام endpoint مدل و ترتیب ورودی‌های تابع
-> `build_payload` (در `omni_bot/client.py`) هنوز از صفحه‌ی **Use via API** فضای مدل
-> خوانده نشده‌اند و به‌صورت **حدسی** تنظیم شده‌اند:
->
-> - نام endpoint پیش‌فرض: `/infer` (از طریق Secretِ `OMNI_API_NAME` قابل تغییر است).
-> - ترتیب ورودی‌های `build_payload`: `[تصویر، پرامپت، برچسب حالت]` — احتمالاً باید
->   با تعریف دقیق تابع در Space یکی شود.
->
-> برای تأیید: صفحه‌ی Space مدل → **Use via API** → نام endpoint و ترتیب ورودی‌ها را
-> ببینید و در صورت تفاوت، فقط تابع `build_payload` در `omni_bot/client.py` را اصلاح
-> کنید (کامنت بالای آن را نگه دارید). پس از تأیید، این بخش را می‌توانید حذف کنید؛
-> و اگر اطلاعات دقیق «Use via API» را دارید، همان را جایگزین کنید.
+مقادیر زیر از `https://jamaltan32-qwen-image-21-uncensored-omni.hf.space/gradio_api/info`
+خوانده شده‌اند (همان چیزی که صفحه‌ی **Use via API** نشان می‌دهد):
+
+- نام endpoint: **`/generate`** (پیش‌فرض `OMNI_API_NAME=/generate`). این Space یک
+  endpoint آماده‌سازی روی CPU هم دارد (`/prepare`) که ربات لازمش ندارد.
+- فراخوانی با ورودی‌های **اسم‌دار** انجام می‌شود:
+  `POST {OMNI_SPACE_BASE}/gradio_api/call/v2/generate` با بدنه‌ی
+  `{"prompt": "...", "image": <فایل یا null>, "mode": "...", "negative_prompt": " ", "size": "Square 1:1 (1024x1024)"}`.
+  بقیه‌ی پارامترهای Space (`steps`، `true_cfg_scale`، `seed`) اختیاری‌اند و Space خودش
+  مقدار پیش‌فرض حالت انتخاب‌شده را می‌گذارد.
+- برچسب‌های حالت: `Turbo - 8 steps (fast)` و `Quality - 35 steps (slower)`.
+- خروجی: یک تصویر (`ImageData` با `url`) که از رویداد `complete` خوانده و دانلود می‌شود.
+- احراز هویت: هدر **`X-HF-Authorization: Bearer <token>`**؛ پروکسی Hugging Face این هدر را
+  می‌خواند و حذف می‌کند، پس سهمیه‌ی ZeroGPU همان اکانت شمرده می‌شود ولی توکن به کد Space
+  نمی‌رسد. (هدر `Authorization` به کد Space می‌رسد و نباید توکن کاربر در آن باشد.)
+
+اگر Space مدل روزی endpoint یا نام پارامترهایش را عوض کرد، فقط `build_payload` در
+`omni_bot/client.py` را اصلاح کنید و در صورت لزوم `OMNI_API_NAME` را در Secrets عوض کنید.
 
 ## ساختار فایل‌ها
 
@@ -73,7 +79,7 @@ suggested_hardware: zero-a10g
 
 ### مرحله ۲: ساخت Dataset خصوصی برای ذخیره‌ی داده‌ها
 
-۱. در Hugging Face روی **New → Dataset** بزنید. نام مثلاً `omni-bot-store` را بگذارید و **Private** را انتخاب کنید.
+۱. در Hugging Face روی **New → Dataset** بزنید. نام مثلاً `PhotoEdit` را بگذارید و **Private** را انتخاب کنید (یا در cmd: `hf repos create Arsalan8787/PhotoEdit --repo-type dataset --private`).
 ۲. یک توکن HF با دسترسی **Write** بسازید (Settings → Access Tokens). این توکن را در Secrets به‌نام `STORE_HF_TOKEN` قرار می‌دهیم.
 
 ✅ **بررسی:** صفحه‌ی Dataset با برچسب Private باز شود.
@@ -98,7 +104,7 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 > سهمیه‌ی GPU هم مصرف نمی‌شود (تابع `@spaces.GPU` در `omni_bot/app.py` عمداً بی‌استفاده است
 > و فقط برای اینکه ZeroGPU هنگام بالا آمدن، Space را رد نکند).
 
-۱. در Hugging Face روی **New Space** بزنید. نام مثلاً `omni-bot` را بگذارید.
+۱. در Hugging Face روی **New Space** بزنید. نام مثلاً `PhotoEdit` را بگذارید.
 ۲. SDK را **Gradio** انتخاب کنید و در بخش Hardware گزینه‌ی **ZeroGPU** را انتخاب کنید
    (نام فنی‌اش `zero-a10g` است).
 ۳. فایل‌های این مخزن را در Space بگذارید. ساختار باید در ریشه‌ی Space این‌گونه باشد:
@@ -116,9 +122,9 @@ omni_bot/          ← کل پوشه‌ی omni_bot
 | `ADMIN_SECRET` | رمز مدیر |
 | `TOKEN_ENCRYPTION_KEY` | کلید رمزنگاری |
 | `STORE_HF_TOKEN` | توکن Write برای Dataset |
-| `STORE_DATASET` | مثلاً `username/omni-bot-store` |
+| `STORE_DATASET` | مثلاً `Arsalan8787/PhotoEdit` |
 
-۵. اختیاری: `OMNI_RESERVE_SECONDS` (پیش‌فرض ۱۲۰) و `OMNI_API_NAME` (پیش‌فرض `/infer`).
+۵. اختیاری: `OMNI_RESERVE_SECONDS` (پیش‌فرض ۱۲۰)، `OMNI_API_NAME` (پیش‌فرض `/generate`)، `OMNI_SIZE` (پیش‌فرض `Square 1:1 (1024x1024)`) و `OMNI_NEGATIVE_PROMPT` (پیش‌فرض یک فاصله).
 ۶. Space را **Restart** کنید (Settings → Restart) تا Secretها و کد اعمال شوند.
 
 ✅ **بررسی:** Space وضعیت **Running** بگیرد و صفحه‌ی آن «وضعیت ربات: در حال راه‌اندازی» یا «متوقف شد» (بدون خطا) نشان دهد. اگر خطا دیدید، متن آن را در صفحه ببینید.
@@ -142,10 +148,10 @@ omni_bot/          ← کل پوشه‌ی omni_bot
 
 این مرحله را یک بار انجام دهید تا مطمئن شوید ربات با Space درست صحبت می‌کند.
 
-۱. صفحه‌ی Space مدل را باز کنید و پایین صفحه روی **Use via API** بزنید.
-۲. نام endpoint (مثلاً `/infer`) و ترتیب ورودی‌ها را ببینید.
-۳. اگر نام با `/infer` فرق دارد، در Secrets مقدار `OMNI_API_NAME` را تغییر دهید.
-۴. اگر ترتیب ورودی‌ها فرق دارد، تابع `build_payload` در `client.py` را مطابق آن اصلاح کنید. ورودی‌ها باید تصویر، پرامپت و برچسب حالت باشند.
+۱. آدرس `https://jamaltan32-qwen-image-21-uncensored-omni.hf.space/gradio_api/info` را باز کنید (یا در صفحه‌ی Space روی **Use via API** بزنید).
+۲. نام endpoint را ببینید (اکنون `/generate` است و `OMNI_API_NAME` همین است).
+۳. اگر نام عوض شده بود، در Secrets مقدار `OMNI_API_NAME` را تغییر دهید.
+۴. اگر نام پارامترها عوض شد، فقط `build_payload` در `client.py` را مطابق آن اصلاح کنید.
 
 ✅ **بررسی:** در تست مرحله‌ی ۹، تصویر خروجی برگردد و پیام خطای «پاسخ نامنتظره» یا «خطای Space» نیاید.
 
@@ -200,17 +206,18 @@ hf auth login
 
 بعد در cmd داخل پوشه‌ی مخزن (مثلاً `cd /d C:\Users\Arsalan\NIG-bot`) این را بزن:
 
-**گام ۱ — اگر Space را هنوز نساخته‌ای** (اگر ساخته‌ای، از گام ۲ شروع کن):
+**گام ۱ — اگر Space یا Dataset را هنوز نساخته‌ای** (اگر ساخته‌ای، از گام ۲ شروع کن):
 
 ```bat
-hf repos create ArsalanAfshar/omni-bot --type space --sdk gradio --flavor zero-a10g --public
+hf repos create Arsalan8787/PhotoEdit --type space --sdk gradio --flavor zero-a10g --public
+hf repos create Arsalan8787/PhotoEdit --repo-type dataset --private
 ```
 
-حتماً `--flavor zero-a10g` را بده؛ بدون آن سخت‌افزار `cpu-basic` انتخاب می‌شود که برای حساب رایگان
+حتماً برای Space، `--flavor zero-a10g` را بده؛ بدون آن سخت‌افزار `cpu-basic` انتخاب می‌شود که برای حساب رایگان
 خطای پرداخت (402) می‌دهد. اگر Space را قبلاً روی `cpu-basic` ساخته‌ای، فقط سخت‌افزارش را عوض کن:
 
 ```bat
-hf spaces settings ArsalanAfshar/omni-bot --hardware zero-a10g
+hf spaces settings Arsalan8787/PhotoEdit --hardware zero-a10g
 ```
 
 (معادلش در وب: Space → Settings → Hardware → ZeroGPU.)
@@ -218,28 +225,31 @@ hf spaces settings ArsalanAfshar/omni-bot --hardware zero-a10g
 **گام ۲ — Secretها** (یا از وب: Space → Settings → Variables and secrets):
 
 ```bat
-hf spaces secrets add ArsalanAfshar/omni-bot -s BOT_TOKEN=... -s ADMIN_SECRET=... -s TOKEN_ENCRYPTION_KEY=... -s STORE_HF_TOKEN=... -s STORE_DATASET=ArsalanAfshar/omni-bot-store
+hf spaces secrets add Arsalan8787/PhotoEdit -s BOT_TOKEN=... -s ADMIN_SECRET=... -s TOKEN_ENCRYPTION_KEY=... -s STORE_HF_TOKEN=... -s STORE_DATASET=Arsalan8787/PhotoEdit
 ```
 
 **گام ۳ — فرستادن کد از `main` به Space:**
 
 ```bat
 git pull
-hf upload ArsalanAfshar/omni-bot . . --repo-type=space --exclude "*.venv*" --exclude "*__pycache__*" --exclude "*.pyc" --exclude "*pytest_cache*" --commit-message "deploy from GitHub main"
+hf upload Arsalan8787/PhotoEdit . . --repo-type=space --exclude ".cache*" --exclude "*.venv*" --exclude "*__pycache__*" --exclude "*.pyc" --exclude "*pytest_cache*" --commit-message "deploy from GitHub main"
 ```
 
-- آرگومان اول (`ArsalanAfshar/omni-bot`) نام Space است؛ اگر نام دیگری گذاشتی عوضش کن.
+- آرگومان اول (`Arsalan8787/PhotoEdit`) نام Space است؛ اگر نام دیگری گذاشتی عوضش کن.
+- اگر خطای `cannot update files under a '.cache/' folder` گرفتی، یعنی اشتباهی از پوشه‌ای
+  آپلود می‌کنی که `.cache` دارد (مثلاً `C:\Users\Arsalan`). از داخل پوشه‌ی مخزن
+  (`cd /d C:\Users\Arsalan\NIG-bot`) آپلود کن؛ `--exclude ".cache*"` هم آن پوشه را کنار می‌گذارد.
 - آرگومان دوم و سوم (`. .`) یعنی «همه‌ی این پوشه را در ریشه‌ی Space بگذار». (ریشه‌ی این مخزن = ریشه‌ی Space.)
 - پوشه‌ی `.git` خودکار کنار گذاشته می‌شود (نیازی به `--exclude ".git*"` نیست؛ آن حتی `.gitignore` را هم حذف می‌کرد).
 - `.env` هم به‌خاطر `.gitignore` فرستاده نمی‌شود؛ توکن‌ها فقط در Secrets خود Space باشند.
 - بعد از هر آپلود، Space خودش دوباره build می‌شود. اگر Secret اضافه/عوض کردی، یک بار
-  **Settings → Restart** بزن (یا `hf spaces restart ArsalanAfshar/omni-bot`).
+  **Settings → Restart** بزن (یا `hf spaces restart Arsalan8787/PhotoEdit`).
 - اگر خواستی فقط یک فایل را بفرستی:
-  `hf upload ArsalanAfshar/omni-bot omni_bot/app.py omni_bot/app.py --repo-type=space`
+  `hf upload Arsalan8787/PhotoEdit omni_bot/app.py omni_bot/app.py --repo-type=space`
 - وضعیت و لاگ Space:
   ```bat
-  hf spaces info ArsalanAfshar/omni-bot
-  hf spaces logs -f ArsalanAfshar/omni-bot
+  hf spaces info Arsalan8787/PhotoEdit
+  hf spaces logs -f Arsalan8787/PhotoEdit
   ```
 
 > اگر خطای ۴۰۲/پرداخت گرفتی یعنی حساب HF شرط ساخت/اجرای Space روی ZeroGPU را ندارد (بخش مرحله ۴ را ببین).

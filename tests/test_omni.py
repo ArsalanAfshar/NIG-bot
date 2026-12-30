@@ -132,9 +132,23 @@ def test_quota_status_detects_429():
 
 def test_build_payload_with_and_without_image():
     p = client.build_payload("/tmp/x.png", "a cat", "Turbo")
-    assert p[0]["path"] == "/tmp/x.png"
-    assert p[1:] == ["a cat", "Turbo"]
-    assert client.build_payload(None, "a cat", "Turbo")[0] is None
+    assert p["prompt"] == "a cat"
+    assert p["mode"] == "Turbo"
+    assert p["image"]["path"] == "/tmp/x.png"
+    assert p["image"]["meta"] == {"_type": "gradio.FileData"}
+    assert client.build_payload(None, "a cat", "Turbo")["image"] is None
+
+
+def test_build_payload_has_space_fields():
+    p = client.build_payload(None, "a cat", "Turbo")
+    assert p["size"] == cfg.OMNI_SIZE
+    assert p["negative_prompt"] == cfg.OMNI_NEGATIVE_PROMPT
+
+
+def test_headers_use_x_hf_authorization():
+    h = client._headers("hf_abc")
+    assert h == {"X-HF-Authorization": "Bearer hf_abc"}
+    assert "Authorization" not in h
 
 
 def test_parse_complete_list_and_dict():
