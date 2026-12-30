@@ -27,17 +27,21 @@ TOKEN_ENCRYPTION_KEY = env("TOKEN_ENCRYPTION_KEY")  # کلید مستر رمزن
 
 # ——— ذخیره‌گاه پایدار (Dataset خصوصی HF) ———
 STORE_HF_TOKEN = env("STORE_HF_TOKEN")              # توکن با دسترسی write به Dataset
-STORE_DATASET = env("STORE_DATASET")                # مثال: "username/omni-bot-store"
+STORE_DATASET = env("STORE_DATASET")                # مثال: "Arsalan8787/PhotoEdit"
 
 # ——— Space مدل Qwen-Image 2.1 Uncensored Omni ———
 OMNI_SPACE_BASE = env(
     "OMNI_SPACE_BASE", "https://jamaltan32-qwen-image-21-uncensored-omni.hf.space"
 ).rstrip("/")
-# نام endpoint در Gradio (از صفحه‌ی «Use via API» همان Space خوانده می‌شود)
-OMNI_API_NAME = env("OMNI_API_NAME", "/infer")
+# نام endpoint در Gradio (از صفحه‌ی «Use via API» همان Space یا {OMNI_SPACE_BASE}/gradio_api/info)
+OMNI_API_NAME = env("OMNI_API_NAME", "/generate")
 # برچسب‌هایی که دراپ‌داون Mode در Space دارد (باید دقیقاً با Space یکی باشد)
 OMNI_MODE_TURBO = env("OMNI_MODE_TURBO", "Turbo - 8 steps (fast)")
 OMNI_MODE_QUALITY = env("OMNI_MODE_QUALITY", "Quality - 35 steps (slower)")
+# اندازه‌ی خروجی (دراپ‌داون Output size در Space)
+OMNI_SIZE = env("OMNI_SIZE", "Square 1:1 (1024x1024)")
+# پرامپت منفی؛ یک فاصله (" ") یعنی true-CFG روشن بماند (در حالت Turbo بی‌اثر است)
+OMNI_NEGATIVE_PROMPT = env("OMNI_NEGATIVE_PROMPT", " ")
 # سهمیه‌ای که برای یک تولید رزرو می‌شود (ثانیه). مقدار واقعی را از لاگ اولین اجرا بگیرید.
 OMNI_RESERVE_SECONDS = env_int("OMNI_RESERVE_SECONDS", 120)
 

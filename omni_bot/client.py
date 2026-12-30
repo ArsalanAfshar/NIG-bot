@@ -1,17 +1,21 @@
 """
-client.py — ارتباط HTTP با Space مدل Qwen-Image 2.1 Uncensored Omni (Gradio)
+client.py — ارتباط HTTP با Space مدل Qwen-Image 2.1 Uncensored Omni (Gradio 6)
 
 جریان هر تولید:
   1) آپلود عکس ورودی:      POST {base}/gradio_api/upload
-  2) فراخوانی endpoint:     POST {base}/gradio_api/call/{api_name}   (JSON: {"data": [...]})
+  2) فراخوانی endpoint:     POST {base}/gradio_api/call/v2/{api_name}
+     بدنه: JSON با نام پارامترها، مثلاً {"prompt": "...", "mode": "..."}
   3) دریافت نتیجه (SSE):    GET  {base}/gradio_api/call/{api_name}/{event_id}
   4) دانلود خروجی:          GET  <url برگشتی>
 
-نکته‌ی حیاتی: هدر «Authorization: Bearer <token>» در همه‌ی مراحل ارسال می‌شود تا
-مصرف سهمیه‌ی همان اکانت شمرده شود.
+نکته‌ی حیاتی: هدر «X-HF-Authorization: Bearer <token>» در همه‌ی مراحل ارسال می‌شود.
+پروکسی Hugging Face این هدر را می‌خواند و حذف می‌کند: سهمیه‌ی ZeroGPU همان اکانت
+شمرده می‌شود، ولی خود توکن به کد Space نمی‌رسد. (هدر «Authorization» به کد Space
+هم می‌رسد و نباید با توکن کاربر پر شود.)
 
-ترتیب ورودی‌ها (build_payload) باید با تعریف تابع در Space یکی باشد. آن را از صفحه‌ی
-«Use via API» همان Space بخوانید و در صورت تفاوت، فقط همین تابع را تغییر دهید.
+پارامترهای endpoint (build_payload) باید با تعریف تابع در Space یکی باشد. آن را از
+صفحه‌ی «Use via API» همان Space یا آدرس {base}/gradio_api/info بخوانید و در صورت
+تفاوت، فقط همین تابع را تغییر دهید.
 """
 
 import json
@@ -37,7 +41,8 @@ class QuotaExceededError(OmniClientError):
 
 
 def _headers(token: str) -> dict:
-    return {"Authorization": f"Bearer {token}"}
+    """هدر تأیید هویت روی Spaces؛ پروکسی HF آن را می‌خواند و به Space نمی‌رساند."""
+    return {"X-HF-Authorization": f"Bearer {token}"}
 
 
 def _endpoint_path(api_name: str) -> str:
@@ -91,23 +96,31 @@ def upload_image(file_path: str, token: str) -> str:
     raise OmniClientError("upload: پاسخ نامنتظره از Space")
 
 
-def build_payload(image_server_path: Optional[str], prompt: str, mode_label: str) -> list:
-    """
-    ترتیب ورودی‌های endpoint. با تعریف تابع در Space هم‌خوان باشد.
+def build_payload(
+    image_server_path: Optional[str], prompt: str, mode_label: str
+) -> dict:
+    """نام و مقدار پارامترهای endpoint. با تعریف تابع در Space هم‌خوان باشد.
+
     تصویر مرجع: اگر عکس نباشد None می‌شود (تولید از متن).
     """
     image = None
     if image_server_path:
         image = {"path": image_server_path, "meta": {"_type": "gradio.FileData"}}
-    return [image, prompt, mode_label]
+    return {
+        "prompt": prompt,
+        "image": image,
+        "mode": mode_label,
+        "negative_prompt": cfg.OMNI_NEGATIVE_PROMPT,
+        "size": cfg.OMNI_SIZE,
+    }
 
 
 def start_call(image_server_path: Optional[str], prompt: str, mode_label: str, token: str) -> str:
-    """شروع تولید. خروجی: event_id."""
+    """شروع تولید با ورودی‌های اسم‌دار (call/v2). خروجی: event_id."""
     r = requests.post(
-        f"{cfg.OMNI_SPACE_BASE}/gradio_api/call/{_endpoint_path(cfg.OMNI_API_NAME)}",
+        f"{cfg.OMNI_SPACE_BASE}/gradio_api/call/v2/{_endpoint_path(cfg.OMNI_API_NAME)}",
         headers={**_headers(token), "Content-Type": "application/json"},
-        json={"data": build_payload(image_server_path, prompt, mode_label)},
+        json=build_payload(image_server_path, prompt, mode_label),
         timeout=CALL_TIMEOUT,
     )
     if _is_quota_status(r):
