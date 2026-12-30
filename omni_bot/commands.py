@@ -209,9 +209,12 @@ def panel_text(count_tokens: int, count_templates: int, stored_settings: Optiona
         b("🛠 پنل مدیریت"),
         "",
         f"🎫 توکن‌ها: {count_tokens}    📋 تمپلیت‌ها: {count_templates}",
+        "",
         f"🖼 نسبت تصویر: {size_label(st['size'])}",
-        f"🔧 step: {steps_label(st['steps'])}",
-        f"🎚 CFG: {cfg_label(st['cfg'])} | 🎲 seed: {seed_label(st['seed'])}",
+        f"🔧 Step: {steps_label(st['steps'])}",
+        f"🎚 CFG: {cfg_label(st['cfg'])}",
+        f"🚫 پرامپت منفی: {negative_label(st['negative'])}",
+        f"🎲 Seed: {seed_label(st['seed'])}",
     ])
 
 
@@ -223,38 +226,178 @@ def panel_rows() -> Rows:
 
 
 def settings_text(stored_settings: Optional[dict]) -> str:
+    """صفحه‌ی اصلی تنظیمات: خلاصه‌ی هر بخش + راهنمای کوتاه."""
     st = S.normalize(stored_settings)
     return rtl([
         b("⚙️ تنظیمات ساخت تصویر"),
         "",
         f"🖼 نسبت تصویر: {size_label(st['size'])}",
-        f"🔧 تعداد step: {steps_label(st['steps'])}",
+        f"🔧 تعداد Step: {steps_label(st['steps'])}",
         f"🎚 CFG: {cfg_label(st['cfg'])}",
         f"🚫 پرامپت منفی: {negative_label(st['negative'])}",
-        f"🎲 seed: {seed_label(st['seed'])}",
+        f"🎲 Seed: {seed_label(st['seed'])}",
         "",
-        "روی دکمه‌های زیر بزن:",
+        "هر بخش دکمه‌ی خودش را دارد؛ روی همان بزن:",
     ])
 
 
+def _short(value: str) -> str:
+    return "پیش‌فرض" if value == "default" else value
+
+
 def settings_rows(stored_settings: Optional[dict]) -> Rows:
+    """دکمه‌ی ورود به هر بخش؛ مقدار فعلی روی خود دکمه نوشته شده."""
     st = S.normalize(stored_settings)
-    size_row = [
-        (("✓ " if st["size"] == code else "") + _SIZE_SHORT[code], f"sz:{code}")
+    return [
+        [
+            (f"🖼 نسبت: {_SIZE_SHORT.get(st['size'], st['size'])}", "sz"),
+            (f"🔧 Step: {_short(st['steps'])}", "st"),
+        ],
+        [
+            (f"🎚 CFG: {_short(st['cfg'])}", "cf"),
+            ("🚫 پرامپت منفی", "ng"),
+        ],
+        [
+            (f"🎲 Seed: {seed_label(st['seed'])}", "sd"),
+            ("♻️ بازنشانی همه", "sr"),
+        ],
+        [("↩️ پنل مدیریت", "ap")],
+    ]
+
+
+# ——————————————— صفحه‌ی «نسبت تصویر» ———————————————
+def size_text(stored_settings: Optional[dict]) -> str:
+    st = S.normalize(stored_settings)
+    return rtl([
+        b("🖼 نسبت تصویر خروجی"),
+        "",
+        f"فعلی: {size_label(st['size'])}",
+        "",
+        "«خودکار» یعنی نزدیک‌ترین نسبت به خود عکس ورودی انتخاب شود.",
+        "برای تغییر، یکی از دکمه‌های زیر را بزن:",
+    ])
+
+
+def size_rows(stored_settings: Optional[dict]) -> Rows:
+    st = S.normalize(stored_settings)
+    row = [
+        (("✓ " if st["size"] == code else "") + _SIZE_SHORT[code], f"sz:c:{code}")
         for code in SIZE_ORDER
     ]
+    return [row[:3], row[3:], [("↩️ تنظیمات", "ast")]]
+
+
+# ——————————————— صفحه‌ی «تعداد Step» ———————————————
+STEP_PRESETS = ("4", "8", "12", "20", "30", "35", "50")
+
+
+def steps_text(stored_settings: Optional[dict]) -> str:
+    st = S.normalize(stored_settings)
+    return rtl([
+        b("🔧 تعداد Step (مرحله‌ی ساخت)"),
+        "",
+        f"فعلی: {steps_label(st['steps'])}",
+        "",
+        "Step یعنی مدل چند مرحله تصویر را پاک‌سازی کند:",
+        "• بیشتر → جزئیات بهتر، ولی کندتر و مصرف سهمیه بیشتر",
+        "• کمتر → سریع‌تر",
+        "پیشنهاد: حالت سریع ۸ | حالت کیفیت ۳۵   (محدوده ۱ تا ۵۰)",
+        "",
+        "با ➖/➕ یا دکمه‌ی «✏️ عدد دلخواه» عدد دقیق را وارد کن:",
+    ])
+
+
+def steps_rows(stored_settings: Optional[dict]) -> Rows:
+    st = S.normalize(stored_settings)
+    presets = [
+        (("✓ " if st["steps"] == v else "") + v, f"st:s:{v}") for v in STEP_PRESETS
+    ]
+    return [
+        presets[:4],
+        presets[4:],
+        [("➖", "st:-"), ("✏️ عدد دلخواه", "st:e"), ("➕", "st:+")],
+        [("↺ پیش‌فرض", "st:d"), ("↩️ تنظیمات", "ast")],
+    ]
+
+
+# ——————————————— صفحه‌ی «CFG» ———————————————
+CFG_PRESETS = ("1", "2", "3", "4", "5", "6", "8", "10")
+
+
+def cfg_text(stored_settings: Optional[dict]) -> str:
+    st = S.normalize(stored_settings)
+    return rtl([
+        b("🎚 CFG — میزان پیروی از پرامپت"),
+        "",
+        f"فعلی: {cfg_label(st['cfg'])}",
+        "",
+        "CFG (Classifier-Free Guidance) یعنی مدل چقدر به متن پرامپت بچسبد:",
+        "• عدد کمتر → آزادی و خلاقیت بیشتر مدل (ممکن است از پرامپت فاصله بگیرد)",
+        "• عدد بیشتر → چسبیدن دقیق‌تر به پرامپت (ممکن است تصویر سفت/مصنوعی شود)",
+        "در حالت «سریع» ۱ و در حالت «کیفیت بالا» ۵ خوب است.   (محدوده ۱ تا ۱۰)",
+        "",
+        "با ➖/➕ یا دکمه‌ی «✏️ عدد دلخواه» عدد دقیق را وارد کن:",
+    ])
+
+
+def cfg_rows(stored_settings: Optional[dict]) -> Rows:
+    st = S.normalize(stored_settings)
+    presets = [
+        (("✓ " if st["cfg"] == v else "") + v, f"cf:s:{v}") for v in CFG_PRESETS
+    ]
+    return [
+        presets[:4],
+        presets[4:],
+        [("➖ ۰.۵", "cf:-"), ("✏️ عدد دلخواه", "cf:e"), ("➕ ۰.۵", "cf:+")],
+        [("↺ پیش‌فرض", "cf:d"), ("↩️ تنظیمات", "ast")],
+    ]
+
+
+# ——————————————— صفحه‌ی «پرامپت منفی» ———————————————
+def negative_text(stored_settings: Optional[dict]) -> str:
+    st = S.normalize(stored_settings)
+    return rtl([
+        b("🚫 پرامپت منفی"),
+        "",
+        f"فعلی: {negative_label(st['negative'])}",
+        "",
+        "چیزهایی که نمی‌خواهی در تصویر باشند را اینجا بنویس",
+        "(مثال: blurry, extra fingers, text).",
+        "این تنظیم فقط در حالت «کیفیت بالا» اثر دارد.",
+    ])
+
+
+def negative_rows(stored_settings: Optional[dict]) -> Rows:
+    st = S.normalize(stored_settings)
+    edit_label = "✏️ تغییر متن" if st["negative"] != "default" else "✏️ نوشتن متن"
+    return [
+        [(edit_label, "ng:e"), ("🚫 پیش‌فرض", "ng:d")],
+        [("↩️ تنظیمات", "ast")],
+    ]
+
+
+# ——————————————— صفحه‌ی «Seed» ———————————————
+def seed_text(stored_settings: Optional[dict]) -> str:
+    st = S.normalize(stored_settings)
+    return rtl([
+        b("🎲 Seed (بذر تصادفی)"),
+        "",
+        f"فعلی: {seed_label(st['seed'])}",
+        "",
+        "«تصادفی» یعنی هر بار یک نتیجه‌ی تازه.",
+        "«ثابت» یعنی هر بار دقیقاً همان تصویر (برای تکرار همان نتیجه).",
+    ])
+
+
+def seed_rows(stored_settings: Optional[dict]) -> Rows:
+    st = S.normalize(stored_settings)
     seed_random = st["seed"] == "random"
     return [
-        size_row[:3],
-        size_row[3:],
-        [("➖ step", "st:-"), ("➕ step", "st:+"), ("↺ پیش‌فرض", "st:d")],
-        [("➖ CFG", "cf:-"), ("➕ CFG", "cf:+"), ("↺ پیش‌فرض", "cf:d")],
-        [("✏️ پرامپت منفی", "ng:e"), ("🚫 پیش‌فرض", "ng:d")],
         [
             ("✓ 🎲 تصادفی" if seed_random else "🎲 تصادفی", "sd:r"),
             ("✓ 🔢 ثابت" if not seed_random else "🔢 ثابت", "sd:f"),
         ],
-        [("↩️ پنل مدیریت", "ap"), ("♻️ بازنشانی همه", "sr")],
+        [("↩️ تنظیمات", "ast")],
     ]
 
 
@@ -360,6 +503,20 @@ ASK_ADMIN_SEED = rtl([
     "",
     "یک عدد بفرست (۰ تا 2147483647).",
     "برای تصادفی شدن دوباره بنویس: تصادفی",
+])
+
+ASK_ADMIN_STEPS = rtl([
+    b("🔧 تعداد Step"),
+    "",
+    "یک عدد بین ۱ تا ۵۰ بفرست (مثال: 12).",
+    "برای پیش‌فرض بنویس: پیش‌فرض",
+])
+
+ASK_ADMIN_CFG = rtl([
+    b("🎚 CFG"),
+    "",
+    "یک عدد بین ۱ تا ۱۰ بفرست (مثال: 4.5).",
+    "برای پیش‌فرض بنویس: پیش‌فرض",
 ])
 
 ADMIN_CANCEL_HINT = rtl(["برای لغو، دکمه‌ی «❌ لغو» یا هر دستور دیگری را بزن."])

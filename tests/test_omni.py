@@ -366,8 +366,13 @@ def test_keyboards_are_valid_and_short_enough():
     sets = [
         C.panel_rows(),
         C.settings_rows(settings),
+        C.size_rows(settings),
+        C.steps_rows(settings),
+        C.cfg_rows(settings),
+        C.negative_rows(settings),
+        C.seed_rows(settings),
         C.status_rows(),
-        C.ask_admin_ok_rows() if hasattr(C, "ask_admin_ok_rows") else C.admin_cancel_rows(),
+        C.admin_cancel_rows(),
         C.mode_rows(),
         C.template_rows([{"id": 1, "title": "انیمه", "prompt": "p"}]),
         C.templates_rows([{"id": 1, "title": "انیمه", "prompt": "p"}]),
@@ -381,13 +386,62 @@ def test_keyboards_are_valid_and_short_enough():
             assert data and len(data.encode("utf-8")) <= 64, data
 
 
-def test_settings_rows_mark_current_choices():
-    rows = C.settings_rows({"size": "2:3", "seed": "random"})
+def test_settings_main_rows_show_current_values():
+    """صفحه‌ی اصلی تنظیمات فقط دکمه‌ی ورود به هر بخش است و مقدار فعلی روی آن نوشته شده."""
+    rows = C.settings_rows({"size": "2:3", "steps": "12", "cfg": "4.5", "seed": "777"})
     labels = {data: label for label, data in _all_buttons(rows)}
-    assert labels["sz:2:3"].startswith("✓")
-    assert not labels["sz:1:1"].startswith("✓")
+    assert labels["sz"].endswith("۲:۳")
+    assert labels["st"].endswith("12")
+    assert labels["cf"].endswith("4.5")
+    assert labels["sd"].endswith("777")
+    assert "ng" in labels
+    for code in ("sz:c:", "st:s:", "cf:s:"):
+        assert not any(data.startswith(code) for data in labels)
+
+
+def test_size_screen_marks_current_choice():
+    labels = {data: label for label, data in _all_buttons(C.size_rows({"size": "2:3"}))}
+    assert labels["sz:c:2:3"].startswith("✓")
+    assert not labels["sz:c:1:1"].startswith("✓")
+    assert "ast" in labels  # دکمه‌ی برگشت
+
+
+def test_steps_screen_has_presets_manual_and_back():
+    rows = C.steps_rows({"steps": "12"})
+    labels = {data: label for label, data in _all_buttons(rows)}
+    assert labels["st:s:12"].startswith("✓")
+    assert labels["st:s:8"] == "8"
+    for data in ("st:-", "st:+", "st:e", "st:d", "ast"):
+        assert data in labels
+    # هیچ برچسبی نباید بدون معنی باشد (مثل «➖ step» قدیمی)
+    assert all(label.strip() for label in labels.values())
+
+
+def test_cfg_screen_has_presets_manual_and_back():
+    labels = {data: label for label, data in _all_buttons(C.cfg_rows({"cfg": "4.5"}))}
+    assert labels["cf:s:5"] == "5"
+    assert labels["cf:s:1"] == "1"
+    assert "cf:e" in labels and "cf:d" in labels and "ast" in labels
+    assert not any(label.startswith("✓") for label in labels.values())  # 4.5 بین پریست‌ها نیست
+
+
+def test_negative_and_seed_screens():
+    labels = {data: label for label, data in _all_buttons(
+        C.negative_rows({"negative": "blurry"}))}
+    assert "ng:e" in labels and "ng:d" in labels and "ast" in labels
+    labels = {data: label for label, data in _all_buttons(C.seed_rows({"seed": "random"}))}
     assert labels["sd:r"].startswith("✓")
     assert not labels["sd:f"].startswith("✓")
+
+
+def test_settings_section_texts_explain_terms():
+    assert "CFG" in C.cfg_text({}) and "پرامپت" in C.cfg_text({})
+    assert "Step" in C.steps_text({})
+    for fn in (C.size_text, C.steps_text, C.cfg_text, C.negative_text, C.seed_text):
+        text = fn({})
+        assert "فعلی:" in text or "فعلی" in text
+        for line in text.split("\n"):
+            assert line.startswith(C.RLM), (fn.__name__, line)
 
 
 def test_steps_and_cfg_stepper_buttons():
@@ -510,6 +564,13 @@ def test_every_command_text_is_valid_html():
         "ADMIN_HELP": C.ADMIN_HELP,
         "SET_FORMAT": C.SET_FORMAT,
         "TEMPLATE_ADD_FORMAT": C.TEMPLATE_ADD_FORMAT,
+        "ASK_ADMIN_STEPS": C.ASK_ADMIN_STEPS,
+        "ASK_ADMIN_CFG": C.ASK_ADMIN_CFG,
+        "size_screen": C.size_text({"size": "2:3"}),
+        "steps_screen": C.steps_text({"steps": "12"}),
+        "cfg_screen": C.cfg_text({"cfg": "4.5"}),
+        "negative_screen": C.negative_text({"negative": "a < b & c"}),
+        "seed_screen": C.seed_text({"seed": "random"}),
         "ASK_ADMIN_TOKENS": C.ASK_ADMIN_TOKENS,
         "ASK_ADMIN_TEMPLATE": C.ASK_ADMIN_TEMPLATE,
         "ASK_ADMIN_NEGATIVE": C.ASK_ADMIN_NEGATIVE,
@@ -583,12 +644,32 @@ def test_all_user_texts_are_rtl_and_html_free():
 def test_admin_callback_detection():
     import omni_bot.bot as B
 
-    for data in ("ap", "ast", "as", "tk", "tl", "sz:2:3", "st:+", "st:d", "cf:-",
-                 "ng:e", "ng:d", "sd:r", "sd:f", "sr", "xx", "tk:d:0", "tl:d:2",
-                 "tk:a", "tl:a"):
+    for data in ("ap", "ast", "as", "tk", "tl", "sz", "sz:c:2:3", "st", "st:s:12",
+                 "st:+", "st:-", "st:e", "st:d", "cf", "cf:s:4.5", "cf:+", "cf:-",
+                 "cf:e", "cf:d", "ng", "ng:e", "ng:d", "sd", "sd:r", "sd:f",
+                 "sr", "xx", "tk:d:0", "tl:d:2", "tk:a", "tl:a"):
         assert B.is_admin_callback(data), data
     for data in ("tpl:1", "custom", "mode:turbo", "mode:quality", ""):
         assert not B.is_admin_callback(data), data
+
+
+def test_manual_number_entry_for_steps_and_cfg():
+    """ورودی دستی: هر عدد معتبر در محدوده باید پذیرفته و ذخیره شود."""
+    assert S.parse_setting("steps", "17") == (True, "17")
+    assert S.parse_setting("cfg", "3.75") == (True, "3.75")
+    assert S.parse_setting("cfg", "2") == (True, "2.0")
+    assert S.parse_setting("steps", "51")[0] is False
+    assert S.parse_setting("cfg", "10.5")[0] is False
+    assert S.parse_setting("steps", "abc")[0] is False
+
+
+def test_admin_input_prompts_are_valid_html_and_rtl():
+    for name in ("ASK_ADMIN_STEPS", "ASK_ADMIN_CFG", "ASK_ADMIN_NEGATIVE", "ASK_ADMIN_SEED"):
+        text = getattr(C, name)
+        assert "عدد" in text or "بنویس" in text or "بفرست" in text
+        for line in text.split("\n"):
+            assert line.startswith(C.RLM)
+        assert _html_is_valid(text), name
 
 
 def test_store_reload_is_serialized_with_writes():
