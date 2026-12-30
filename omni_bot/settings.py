@@ -232,3 +232,32 @@ def resolve(stored: Optional[dict], input_path: Optional[str], mode: str = "turb
         "true_cfg_scale": cfg_scale,
         "seed": resolve_seed(s["seed"]),
     }
+
+
+# ——————————————— پله‌های دکمه‌های ± در پنل مدیریت ———————————————
+STEP_CHOICES = (2, 4, 6, 8, 12, 16, 20, 25, 30, 35, 40, 50)
+CFG_MIN = 1.0
+CFG_MAX = 10.0
+CFG_STEP = 0.5
+
+
+def next_steps(value: str, delta: int) -> str:
+    """مقدار بعدی steps با ± یک پله. «default» از ۸ (پیش‌فرض حالت سریع) شروع می‌شود."""
+    base = 8 if value in ("default", None, "") else int(value)
+    if delta > 0:
+        for choice in STEP_CHOICES:
+            if choice > base:
+                return str(choice)
+        return str(STEP_CHOICES[-1])
+    for choice in reversed(STEP_CHOICES):
+        if choice < base:
+            return str(choice)
+    return str(STEP_CHOICES[0])
+
+
+def next_cfg(value: str, delta: int) -> str:
+    """مقدار بعدی CFG با ± ۰.۵. «default» از ۱.۰ (پیش‌فرض حالت سریع) شروع می‌شود."""
+    base = CFG_MIN if value in ("default", None, "") else float(value)
+    x = round((base + CFG_STEP * delta) * 2) / 2
+    x = max(CFG_MIN, min(CFG_MAX, x))
+    return str(x)

@@ -108,6 +108,22 @@ def test_choose_token_skips_exhausted_and_errors():
     assert (idx, tok, rem) == (1, "hf_b", 500)
 
 
+def test_choose_token_falls_back_when_quota_read_fails():
+    def broken_quota(token):
+        raise RuntimeError("network down")
+
+    idx, tok, rem = asyncio.run(choose_token(["hf_a", "hf_b"], 120, quota_fn=broken_quota))
+    assert (idx, tok, rem) == (0, "hf_a", -1)
+
+
+def test_choose_token_reports_no_quota_when_truly_exhausted():
+    def low_quota(token):
+        return {"current": 5}
+
+    with pytest.raises(NoQuotaError):
+        asyncio.run(choose_token(["hf_a", "hf_b"], 120, quota_fn=low_quota))
+
+
 def test_choose_token_excluded_and_none_left():
     tokens = ["hf_a"]
     with pytest.raises(NoQuotaError):
@@ -199,7 +215,9 @@ def test_user_help_has_no_admin_content():
 
 
 def test_admin_help_includes_admin_section():
-    assert "/template_add" in C.help_for(True)
+    text = C.help_for(True)
+    assert "/settings" in text and "/tokens" in text and "/admin" in text
+    assert C.help_for(True) != C.help_for(False)
 
 
 def test_admin_commands_hidden_from_user_menu():
@@ -323,13 +341,174 @@ def test_settings_commands_are_admin_only():
     assert "/set " not in text and "/settings" not in text
 
 
-def test_parse_set_args_and_format():
+def test_parse_set_args():
     assert C.parse_set_args("size 2:3") == ("size", "2:3")
     assert C.parse_set_args("negative deformed, blurry") == ("negative", "deformed, blurry")
     assert C.parse_set_args("ratio 16:9") == ("size", "16:9")
     assert C.parse_set_args("steps") is None
     assert C.parse_set_args("bogus 1") is None
-    out = C.format_settings({"size": "2:3", "steps": "12"})
-    assert "2:3" in out and "12" in out
+
+
+def test_settings_text_shows_values_rtl_marked():
+    out = C.settings_text({"size": "2:3", "steps": "12", "cfg": "4.5", "seed": "777"})
+    assert "۲:۳" in out and "12" in out and "4.5" in out and "777" in out
     for line in out.split("\n"):
         assert line.startswith(C.RLM)
+
+
+# ——————————————— دکمه‌های شیشه‌ای و زنده‌بودن تغییرها ———————————————
+def _all_buttons(rows):
+    return [btn for row in rows for btn in row]
+
+
+def test_keyboards_are_valid_and_short_enough():
+    settings = {"size": "2:3", "steps": "12", "cfg": "4.5", "negative": "blurry", "seed": "777"}
+    sets = [
+        C.panel_rows(),
+        C.settings_rows(settings),
+        C.status_rows(),
+        C.ask_admin_ok_rows() if hasattr(C, "ask_admin_ok_rows") else C.admin_cancel_rows(),
+        C.mode_rows(),
+        C.template_rows([{"id": 1, "title": "انیمه", "prompt": "p"}]),
+        C.templates_rows([{"id": 1, "title": "انیمه", "prompt": "p"}]),
+        C.tokens_rows([{"id": 1, "mask": "…1234", "quota": "300s"}], 1),
+    ]
+    for rows in sets:
+        buttons = _all_buttons(rows)
+        assert buttons, rows
+        for label, data in buttons:
+            assert label.strip()
+            assert data and len(data.encode("utf-8")) <= 64, data
+
+
+def test_settings_rows_mark_current_choices():
+    rows = C.settings_rows({"size": "2:3", "seed": "random"})
+    labels = {data: label for label, data in _all_buttons(rows)}
+    assert labels["sz:2:3"].startswith("✓")
+    assert not labels["sz:1:1"].startswith("✓")
+    assert labels["sd:r"].startswith("✓")
+    assert not labels["sd:f"].startswith("✓")
+
+
+def test_steps_and_cfg_stepper_buttons():
+    assert S.next_steps("default", 1) == "12"
+    assert S.next_steps("default", -1) == "6"
+    assert S.next_steps("8", 1) == "12"
+    assert S.next_steps("50", 1) == "50"
+    assert S.next_steps("2", -1) == "2"
+    assert S.next_cfg("default", 1) == "1.5"
+    assert S.next_cfg("default", -1) == "1.0"
+    assert S.next_cfg("10", 1) == "10.0"
+    assert S.next_cfg("1", -1) == "1.0"
+
+
+def test_templates_and_tokens_rows_have_delete_buttons():
+    rows = C.templates_rows([{"id": 3, "title": "t", "prompt": "p"}])
+    assert ("🗑 3", "tl:d:3") in _all_buttons(rows)
+    assert ("➕ افزودن تمپلیت", "tl:a") in _all_buttons(rows)
+    rows = C.tokens_rows([{"id": 1, "mask": "…aaaa", "quota": "300s"}], 1)
+    assert ("🗑 1", "tk:d:0") in _all_buttons(rows)
+    assert ("➕ افزودن توکن", "tk:a") in _all_buttons(rows)
+
+
+def test_templates_text_escapes_html():
+    out = C.templates_text([{"id": 1, "title": "<b>bad</b>", "prompt": "x & y"}])
+    assert "<b>bad</b>" not in out
+    assert "&lt;b&gt;bad&lt;/b&gt;" in out and "x &amp; y" in out
+
+
+def test_new_token_is_live_immediately():
+    backend = MemoryBackend()
+    store = TokenStore(backend=backend.pair())
+    assert store.plain_tokens() == []
+    store.add("hf_live0001")
+    assert store.plain_tokens() == ["hf_live0001"]
+    assert backend.saves == 1
+    # ذخیره‌ی بعدی هم دوباره فوری انجام می‌شود
+    store.add("hf_live0002")
+    assert store.plain_tokens() == ["hf_live0001", "hf_live0002"]
+
+
+def test_add_many_saves_once_and_skips_duplicates():
+    backend = MemoryBackend()
+    store = TokenStore(backend=backend.pair())
+    added, dup = store.add_many(["hf_a111", "hf_a111", "hf_b222"])
+    assert (added, dup) == (2, 1)
+    assert backend.saves == 1
+    assert store.count() == 2
+
+
+def test_failed_save_rolls_back_memory():
+    class FailingBackend(MemoryBackend):
+        def save(self, raw):
+            raise StoreError("شبکه قطع است")
+
+    backend = FailingBackend()
+    store = TokenStore(backend=backend.pair())
+    with pytest.raises(StoreError):
+        store.add("hf_never0001")
+    assert store.plain_tokens() == []
+    with pytest.raises(StoreError):
+        store.add_template("t", "p")
+    assert store.templates() == []
+    with pytest.raises(StoreError):
+        store.set_setting("steps", "12")
+    assert store.settings() == {}
+    with pytest.raises(StoreError):
+        store.add_admin(7)
+    assert store.is_admin_id(7) is False
+
+
+def test_reload_picks_up_external_change():
+    backend = MemoryBackend()
+    store = TokenStore(backend=backend.pair())
+    store.add_template("اول", "p1")
+    other = TokenStore(backend=backend.pair())
+    other.add_template("دوم", "p2")
+    assert len(store.templates()) == 1
+    store.reload()
+    assert [t["title"] for t in store.templates()] == ["اول", "دوم"]
+
+
+def test_reload_failure_keeps_state():
+    backend = MemoryBackend()
+    store = TokenStore(backend=backend.pair())
+    store.add("hf_keep0001")
+
+    def failing():
+        raise StoreError("شبکه قطع است")
+
+    store._load_raw = failing  # شبیه‌سازی خطای خواندن
+    with pytest.raises(StoreError):
+        store.reload()
+    assert store.plain_tokens() == ["hf_keep0001"]
+
+
+def test_all_user_texts_are_rtl_and_html_free():
+    for name in ("USER_HELP", "PHOTO_READY", "PHOTO_NO_TEMPLATES", "ASK_PROMPT", "ASK_MODE",
+                 "STATUS_GENERATING", "RESULT_CAPTION", "ERR_GENERIC", "ERR_NO_QUOTA",
+                 "NEED_IMAGE", "STALE_TEMPLATE", "START_WITH_IMAGE"):
+        text = getattr(C, name)
+        assert text, name
+        for line in text.split("\n"):
+            assert line.startswith(C.RLM), (name, line)
+        assert "**" not in text and "`" not in text, name
+
+
+def test_admin_callback_detection():
+    import omni_bot.bot as B
+
+    for data in ("ap", "ast", "as", "tk", "tl", "sz:2:3", "st:+", "st:d", "cf:-",
+                 "ng:e", "ng:d", "sd:r", "sd:f", "sr", "xx", "tk:d:0", "tl:d:2",
+                 "tk:a", "tl:a"):
+        assert B.is_admin_callback(data), data
+    for data in ("tpl:1", "custom", "mode:turbo", "mode:quality", ""):
+        assert not B.is_admin_callback(data), data
+
+
+def test_store_reload_is_serialized_with_writes():
+    backend = MemoryBackend()
+    store = TokenStore(backend=backend.pair())
+    with store.locked():
+        store.add("hf_locked001")   # reentrant: نباید قفل کند
+    assert store.count() == 1

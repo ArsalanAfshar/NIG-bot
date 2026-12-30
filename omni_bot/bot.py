@@ -1,23 +1,33 @@
 """
-bot.py — ربات تلگرام Omni (aiogram 3، long-polling)
+bot.py — ربات تلگرام Omni (aiogram 3، long-polling) با دکمه‌های شیشه‌ای
 
-جریان کاربر:
-  1) عکس را می‌فرستد (به‌صورت عکس یا فایل).
-  2) یکی از دو حالت را انتخاب می‌کند:
-       • تمپلیت آماده (ساده): همان لحظه با حالت سریع ساخته می‌شود.
-       • پرامپت دلخواه (حرفه‌ای): پرامپت را می‌نویسد، سپس حالت سریع یا کیفیت را انتخاب می‌کند.
+جریان کاربر (بدون دستور):
+  1) عکس را می‌فرستد (عکس یا فایل تصویری).
+  2) دکمه‌های تمپلیت‌ها را می‌بیند؛ یکی را می‌زند و همان لحظه با حالت سریع ساخته می‌شود،
+     یا «✍️ پرامپت دلخواه» را می‌زند، پرامپت را می‌نویسد و بعد حالت (سریع / کیفیت) را می‌زند.
   3) خروجی به‌صورت فایل JPG ارسال می‌شود.
 
-دستورات مدیریتی فقط برای ادمین (پس از /admin <رمز>) نمایش و اجرا می‌شوند.
+جریان مدیر (فقط پس از /admin <رمز>):
+  • `/admin` پنل مدیریت با دکمه‌های شیشه‌ای را باز می‌کند (تنظیمات، وضعیت، توکن‌ها، تمپلیت‌ها).
+  • همه‌ی کارها با دکمه قابل انجام است؛ دستورهای متنی قبلی هم کار می‌کنند.
+
+دو نکته‌ی مهم:
+  • هر خواندن/نوشتن فایل ذخیره (Dataset) در نخ جدا (asyncio.to_thread) انجام می‌شود تا
+    حلقه‌ی asyncio ربات — و در نتیجه long-polling تلگرام — قفل نشود.
+  • تغییرها بی‌درنگ در همان فایل ذخیره می‌شوند و تغییر برگشتی (rollback) دارند؛ پس توکن یا
+    تمپلیت تازه همان لحظه فعال است و به «به‌روزرسانی وضعیت» Space نیازی نیست.
 """
 
 import asyncio
 import logging
 import os
 import tempfile
-from typing import Dict, Optional, Tuple
+import time
+from typing import Dict, List, Optional, Tuple
 
 from aiogram import Bot, Dispatcher, F
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ChatAction, ParseMode
 from aiogram.filters import Command
 from aiogram.types import (
     BotCommand,
@@ -37,52 +47,75 @@ from omni_bot.router import NoQuotaError, choose_token
 from omni_bot.store import StoreError, TokenStore, mask
 
 log = logging.getLogger("omni_bot")
-RLM = C.RLM
 
 _store: Optional[TokenStore] = None
 # وضعیت گفت‌وگو در حافظه (برای هر کاربر)
-pending_image: Dict[int, str] = {}                 # عکس دریافت‌شده، منتظر انتخاب حالت
+pending_image: Dict[int, str] = {}                 # عکس دریافت‌شده، منتظر انتخاب تمپلیت/پرامپت
 awaiting_prompt: Dict[int, str] = {}               # عکس، منتظر پرامپت متنی
 awaiting_mode: Dict[int, Tuple[str, str]] = {}     # (مسیر عکس، پرامپت) منتظر انتخاب سرعت
-pending_addtokens: set = set()                     # ادمین‌هایی که منتظر فهرست توکن‌اند
+# ورودی در انتظار مدیر: uid → (نوع، پیامِ پرسش، زمان پرسش)
+admin_input: Dict[int, Tuple[str, Message, float]] = {}
 
 JOB_SEM: Optional[asyncio.Semaphore] = None
+POLLING_STARTED = False   # app.py از این برای نمایش «فعال» در صفحه‌ی وضعیت استفاده می‌کند
+
+INPUT_TOKENS = "tokens"
+INPUT_TEMPLATE = "template"
+INPUT_NEGATIVE = "negative"
+INPUT_SEED = "seed"
+INPUT_TTL_S = 900          # پرسش بی‌جواب بعد از ۱۵ دقیقه بی‌اثر می‌شود
+TYPING_MAX_S = 300         # «در حال تایپ…» بیشتر از ۵ دقیقه فرستاده نمی‌شود
 
 
+# ——————————————————— ابزارهای پایه ———————————————————
 def get_store() -> TokenStore:
-    global _store
+    """ذخیره‌سازی ساخته‌شده. اگر هنوز بارگذاری نشده باشد StoreError می‌دهد."""
     if _store is None:
-        _store = TokenStore()
+        raise StoreError("ذخیره‌سازی هنوز بارگذاری نشده است.")
     return _store
 
 
-def is_admin(user_id: int) -> bool:
+def set_store(store: Optional[TokenStore]):
+    """برای تست‌ها: جایگزینی ذخیره‌سازی."""
+    global _store
+    _store = store
+
+
+async def ensure_store() -> TokenStore:
+    """ساخت ذخیره‌سازی در نخ جدا (بارگذاری از Dataset ممکن است چند ثانیه طول بکشد)."""
+    global _store
+    if _store is None:
+        _store = await asyncio.to_thread(TokenStore)
+    return _store
+
+
+async def _db(fn, *args):
+    """اجرای یک عملیات ذخیره‌سازی (خواندن یا نوشتن) در نخ جدا."""
+    return await asyncio.to_thread(fn, get_store(), *args)
+
+
+async def is_admin(user_id: int) -> bool:
     if not cfg.ADMIN_SECRET:
         return False  # بدون رمز، هیچ‌کس مدیر نیست
     try:
-        return get_store().is_admin_id(user_id)
+        return bool(await _db(TokenStore.is_admin_id, user_id))
     except StoreError:
         return False
 
 
-def _text(s: str) -> str:
-    return RLM + s
-
-
-def _template_keyboard() -> InlineKeyboardMarkup:
-    rows = [
-        [InlineKeyboardButton(text=t["title"], callback_data=f"tpl:{t['id']}")]
-        for t in get_store().templates()
+def kb(rows: List[List[Tuple[str, str]]]) -> Optional[InlineKeyboardMarkup]:
+    """تبدیل ردیف‌های (برچسب، callback_data) به کیبورد شیشه‌ای تلگرام."""
+    keyboard = [
+        [InlineKeyboardButton(text=label, callback_data=data) for label, data in row]
+        for row in rows
+        if row
     ]
-    rows.append([InlineKeyboardButton(text="✍️ پرامپت دلخواه", callback_data="custom")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    keyboard = [row for row in keyboard if row]
+    return InlineKeyboardMarkup(inline_keyboard=keyboard) if keyboard else None
 
 
-def _mode_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="⚡ سریع", callback_data="mode:turbo"),
-        InlineKeyboardButton(text="🎯 کیفیت بالاتر", callback_data="mode:quality"),
-    ]])
+def _store_error_text(e: Exception) -> str:
+    return C.rtl([C.b("خطای ذخیره‌سازی"), C.esc(str(e))])
 
 
 def _to_jpg(path: str) -> str:
@@ -98,296 +131,633 @@ def _mode_label(mode: str) -> str:
     return cfg.OMNI_MODE_QUALITY if mode == "quality" else cfg.OMNI_MODE_TURBO
 
 
-async def run_job(message: Message, user_id: int, input_path: str, prompt: str, mode: str):
-    """تولید یک تصویر با مسیریاب توکن و ارسال خروجی."""
+def _remove(path: Optional[str]):
+    if path:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def _forget_pending(uid: int):
+    """پاک کردن وضعیت گفت‌وگوی کاربر (فایل‌های موقت هم حذف می‌شوند).
+    پرسشِ بی‌جوابِ مدیر را عمداً دست نمی‌زنیم؛ آن با _cancel_admin_input لغو می‌شود."""
+    for d in (pending_image, awaiting_prompt):
+        _remove(d.pop(uid, None))
+    awaiting_mode.pop(uid, None)
+
+
+# ——————————————————— نمایش پیام ———————————————————
+async def _show(
+    message: Message,
+    view: Tuple[str, Optional[InlineKeyboardMarkup]],
+    edit: bool = True,
+):
+    """صفحه‌ای را نشان می‌دهد. edit=True یعنی پیام از خود ربات است و ویرایش می‌شود؛
+    edit=False یعنی پیام کاربر است و باید پیام تازه فرستاده شود."""
+    text, markup = view
+    if edit:
+        try:
+            await message.edit_text(text, reply_markup=markup)
+            return
+        except Exception:
+            pass
+    try:
+        await message.answer(text, reply_markup=markup)
+    except Exception:
+        log.exception("could not show message")
+
+
+async def _show_text(message: Message, text: str, edit: bool = True):
+    await _show(message, (text, None), edit=edit)
+
+
+async def _typing_loop(bot: Bot, chat_id: int, stop: asyncio.Event):
+    """نشانگر «در حال ارسال عکس…» تا وقتی تولید تمام شود."""
+    started = time.monotonic()
+    while not stop.is_set() and time.monotonic() - started < TYPING_MAX_S:
+        try:
+            await bot.send_chat_action(chat_id, ChatAction.UPLOAD_PHOTO)
+        except Exception:
+            pass
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=4)
+        except asyncio.TimeoutError:
+            pass
+
+
+# ——————————————————— ساخت تصویر ———————————————————
+async def run_job(bot: Bot, status: Message, user_id: int, input_path: str, prompt: str, mode: str):
+    """تولید یک تصویر با مسیریاب توکن. پیامِ وضعیت همان پیامِ دکمه‌دار قبلی است."""
     global JOB_SEM
     if JOB_SEM is None:
         JOB_SEM = asyncio.Semaphore(max(1, cfg.MAX_CONCURRENT_JOBS))
-    chat_id = message.chat.id
-    status = await message.answer(_text("در حال ساخت تصویر…"))
+    try:
+        await status.edit_text(C.STATUS_GENERATING, reply_markup=None)
+    except Exception:
+        status = await status.answer(C.STATUS_GENERATING)
+    chat_id = status.chat.id
+    stop = asyncio.Event()
+    typing = asyncio.create_task(_typing_loop(bot, chat_id, stop))
+
     out_tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".png")
     out_tmp.close()
     result_path = None
     try:
         async with JOB_SEM:
-            tokens = get_store().plain_tokens()
+            store = get_store()
+            tokens = await asyncio.to_thread(store.plain_tokens)
             if not tokens:
                 raise NoQuotaError("هیچ توکنی ثبت نشده است.")
             exclude: set = set()
-            done = False
-            last_err = ""
-            while not done:
-                idx, token, remaining = await choose_token(
+            while True:
+                idx, token, _remaining = await choose_token(
                     tokens, cfg.OMNI_RESERVE_SECONDS, exclude
                 )
-                params = S.resolve(get_store().settings(), input_path, mode)
+                params = S.resolve(store.settings(), input_path, mode)
                 try:
                     await asyncio.to_thread(
                         client.generate, token, prompt, _mode_label(mode),
                         input_path, out_tmp.name, params,
                     )
-                    done = True
+                    break
                 except client.QuotaExceededError as e:
                     exclude.add(idx)
-                    last_err = str(e)
-                    log.info("quota exhausted on account #%s", idx + 1)
+                    log.info("quota exhausted on account #%s (%s)", idx + 1, e)
             result_path = await asyncio.to_thread(_to_jpg, out_tmp.name)
 
-        await message.answer_document(
-            FSInputFile(result_path, filename="result.jpg"),
-            caption=_text("تصویر شما آماده است ✅"),
-        )
         try:
-            await status.delete()
+            await status.edit_text(C.RESULT_CAPTION)
         except Exception:
             pass
+        await status.answer_document(FSInputFile(result_path, filename="result.jpg"))
     except NoQuotaError as e:
-        msg = "ظرفیت امروز ربات تمام شده است. لطفاً بعداً دوباره امتحان کنید."
-        if is_admin(user_id):
-            msg += f"\n({e})"
-        await status.edit_text(_text(msg))
-    except Exception as e:  # خطای عمومی: پیام کلی برای کاربر، جزئیات برای ادمین و لاگ
+        log.warning("no quota: %s", e)
+        text = C.ERR_NO_QUOTA
+        if await is_admin(user_id):
+            text = C.rtl([C.b("⏳ سهمیه‌ی امروز تمام شد."), C.esc(str(e))])
+        await _show_text(status, text)
+    except client.QuotaExceededError as e:
+        log.warning("quota exhausted on all tokens: %s", e)
+        await _show_text(status, C.ERR_NO_QUOTA)
+    except Exception as e:  # خطای عمومی: پیام کوتاه برای کاربر، جزئیات برای مدیر و لاگ
         log.error("generation failed: %s: %s", type(e).__name__, e)
-        msg = "ساخت تصویر انجام نشد. لطفاً دوباره تلاش کنید."
-        if is_admin(user_id):
-            msg += f"\nجزئیات: {type(e).__name__}: {str(e)[:300]}"
-        await status.edit_text(_text(msg))
+        text = C.ERR_GENERIC
+        if await is_admin(user_id):
+            text = C.rtl([
+                "😔 ساخت تصویر انجام نشد.",
+                f"{C.esc(type(e).__name__)}: {C.esc(str(e)[:300])}",
+            ])
+        await _show_text(status, text)
     finally:
-        for p in (input_path, out_tmp.name, result_path):
-            if p:
-                try:
-                    os.remove(p)
-                except OSError:
-                    pass
+        stop.set()
+        try:
+            await typing
+        except Exception:
+            pass
+        _remove(input_path)
+        _remove(out_tmp.name)
+        _remove(result_path)
 
 
-# ——————————————————— دستورات ———————————————————
-async def _admin_only_reply(message: Message):
-    await message.answer(C.USER_HELP)
+# ——————————————————— صفحه‌های پنل مدیر ———————————————————
+async def _panel_view() -> Tuple[str, Optional[InlineKeyboardMarkup]]:
+    store = get_store()
+    count = await asyncio.to_thread(store.count)
+    templates = await asyncio.to_thread(store.templates)
+    settings = await asyncio.to_thread(store.settings)
+    return C.panel_text(count, len(templates), settings), kb(C.panel_rows())
 
 
+async def _settings_view() -> Tuple[str, Optional[InlineKeyboardMarkup]]:
+    settings = await asyncio.to_thread(get_store().settings)
+    return C.settings_text(settings), kb(C.settings_rows(settings))
+
+
+async def _status_view() -> Tuple[str, Optional[InlineKeyboardMarkup]]:
+    store = get_store()
+    count = await asyncio.to_thread(store.count)
+    templates = await asyncio.to_thread(store.templates)
+    settings = await asyncio.to_thread(store.settings)
+    text = C.status_text(
+        count, len(templates), settings, cfg.OMNI_RESERVE_SECONDS, cfg.OMNI_SPACE_BASE,
+    )
+    return text, kb(C.status_rows())
+
+
+async def _templates_view() -> Tuple[str, Optional[InlineKeyboardMarkup]]:
+    templates = await asyncio.to_thread(get_store().templates)
+    return C.templates_text(templates), kb(C.templates_rows(templates))
+
+
+async def _tokens_items() -> List[dict]:
+    tokens = await asyncio.to_thread(get_store().plain_tokens)
+
+    async def quota_text(token: str) -> str:
+        try:
+            info = await asyncio.to_thread(client.quota, token)
+            return f"{client.remaining_seconds(info)}s"
+        except Exception:
+            return "?"
+
+    quotas = await asyncio.gather(*[quota_text(t) for t in tokens])
+    return [
+        {"id": i, "mask": mask(t), "quota": q}
+        for i, (t, q) in enumerate(zip(tokens, quotas), start=1)
+    ]
+
+
+async def _tokens_view() -> Tuple[str, Optional[InlineKeyboardMarkup]]:
+    count = await asyncio.to_thread(get_store().count)
+    items = await _tokens_items() if count else []
+    return C.tokens_text(items, count), kb(C.tokens_rows(items, count))
+
+
+async def _show_panel(message: Message, edit: bool = True):
+    """پنل مدیریت را نشان می‌دهد و ذخیره‌سازی را تازه می‌کند تا تغییرهایی که
+    بیرون از ربات در Dataset انجام شده هم همین لحظه دیده شوند."""
+    try:
+        await asyncio.to_thread(get_store().reload)
+    except StoreError as e:
+        log.warning("store reload failed: %s", e)
+    except Exception as e:  # noqa: BLE001 - نباید باز شدن پنل را بشکند
+        log.warning("store reload error: %s", type(e).__name__)
+    await _show(message, await _panel_view(), edit=edit)
+
+
+# ——————————————————— ورودی‌های متنی مدیر ———————————————————
+async def _ask_admin_input(message: Message, uid: int, kind: str, ask_text: str):
+    ask = await message.answer(ask_text, reply_markup=kb(C.admin_cancel_rows()))
+    admin_input[uid] = (kind, ask, time.monotonic())
+
+
+async def _cancel_admin_input(uid: int) -> bool:
+    """اگر مدیر منتظر ورودی متنی است، آن را لغو و پیامش را به «لغو شد» تبدیل می‌کند."""
+    item = admin_input.pop(uid, None)
+    if not item:
+        return False
+    await _show_text(item[1], C.ADMIN_INPUT_CANCELLED)
+    return True
+
+
+async def _handle_admin_text(m: Message, uid: int, kind: str, text: str, ask: Message):
+    store = get_store()
+    if kind == INPUT_TOKENS:
+        lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+        valid = [t for t in lines if t.startswith("hf_")]
+        invalid = len(lines) - len(valid)
+        added, dup = await asyncio.to_thread(store.add_many, valid)
+        admin_input.pop(uid, None)
+        await _show_text(ask, C.rtl([
+            C.b("🎫 نتیجه‌ی افزودن توکن"),
+            f"✅ افزوده شد: {added}",
+            f"🔁 تکراری: {dup}",
+            f"⚠️ نامعتبر (بدون hf_): {invalid}",
+        ]))
+        return
+    if kind == INPUT_TEMPLATE:
+        parsed = C.parse_template_args(text)
+        if not parsed:
+            await m.answer(C.TEMPLATE_ADD_FORMAT)
+            return
+        title, prompt = parsed
+        new_id = await asyncio.to_thread(store.add_template, title, prompt)
+        admin_input.pop(uid, None)
+        await _show(ask, await _templates_view())
+        await m.answer(C.rtl([C.b(f"✅ تمپلیت {new_id} ثبت شد.")]))
+        return
+    if kind == INPUT_NEGATIVE:
+        ok, value = S.parse_setting("negative", text)
+        if not ok:
+            await m.answer(C.rtl([C.esc(value)]))
+            return
+        await asyncio.to_thread(store.set_setting, "negative", value)
+        admin_input.pop(uid, None)
+        await _show(ask, await _settings_view())
+        return
+    if kind == INPUT_SEED:
+        ok, value = S.parse_setting("seed", text)
+        if not ok:
+            await m.answer(C.rtl([C.esc(value)]))
+            return
+        await asyncio.to_thread(store.set_setting, "seed", value)
+        admin_input.pop(uid, None)
+        await _show(ask, await _settings_view())
+        return
+
+
+# ——————————————————— دکمه‌های شیشه‌ای ———————————————————
+async def _safe_cb(q: CallbackQuery, text: str = ""):
+    try:
+        await q.answer(text)
+    except Exception:
+        pass
+
+
+async def _on_template_choice(bot: Bot, q: CallbackQuery, uid: int):
+    path = pending_image.pop(uid, None)
+    await _safe_cb(q)
+    if not path:
+        await q.message.answer(C.NEED_IMAGE)
+        return
+    template_id = int((q.data or "tpl:0").split(":", 1)[1])
+    tpl = await asyncio.to_thread(get_store().get_template, template_id)
+    if not tpl:
+        _remove(path)
+        await q.message.answer(C.STALE_TEMPLATE)
+        return
+    await run_job(bot, q.message, uid, path, tpl["prompt"], "turbo")
+
+
+async def _on_custom(q: CallbackQuery, uid: int):
+    path = pending_image.pop(uid, None)
+    await _safe_cb(q)
+    if not path:
+        await q.message.answer(C.NEED_IMAGE)
+        return
+    awaiting_prompt[uid] = path
+    await _show_text(q.message, C.ASK_PROMPT)
+
+
+async def _on_mode(bot: Bot, q: CallbackQuery, uid: int):
+    item = awaiting_mode.pop(uid, None)
+    await _safe_cb(q)
+    if not item:
+        await q.message.answer(C.NEED_IMAGE_AGAIN)
+        return
+    path, prompt = item
+    mode = "quality" if (q.data or "").endswith("quality") else "turbo"
+    await run_job(bot, q.message, uid, path, prompt, mode)
+
+
+ADMIN_CALLBACK_PREFIXES = (
+    "ap", "ast", "as", "tk", "tl", "sz:", "st:", "cf:", "ng:", "sd:", "sr", "xx",
+)
+
+
+def is_admin_callback(data: str) -> bool:
+    return (data or "").startswith(ADMIN_CALLBACK_PREFIXES)
+
+
+async def _on_admin_callback(q: CallbackQuery, uid: int) -> bool:
+    """دکمه‌های پنل مدیر. خروجی: True اگر این دکمه مدیریتی بود."""
+    data = q.data or ""
+    if not is_admin_callback(data):
+        return False
+    await _safe_cb(q)
+    if not await is_admin(uid):
+        await q.message.answer(C.USER_HELP)
+        return True
+    store = get_store()
+    msg = q.message
+    if data != "xx":
+        await _cancel_admin_input(uid)
+    try:
+        if data == "ap":
+            await _show_panel(msg)
+        elif data == "ast":
+            await _show(msg, await _settings_view())
+        elif data == "as":
+            await _show(msg, await _status_view())
+        elif data == "tk":
+            await _show(msg, await _tokens_view())
+        elif data == "tl":
+            await _show(msg, await _templates_view())
+        elif data.startswith("sz:"):
+            ok, value = S.parse_setting("size", data.split(":", 1)[1])
+            if ok:
+                await asyncio.to_thread(store.set_setting, "size", value)
+            await _show(msg, await _settings_view())
+        elif data.startswith("st:"):
+            op = data.split(":", 1)[1]
+            current = S.normalize(await asyncio.to_thread(store.settings))["steps"]
+            if op == "d":
+                await asyncio.to_thread(store.clear_setting, "steps")
+                await _show(msg, await _settings_view())
+            elif op in ("+", "-"):
+                value = S.next_steps(current, 1 if op == "+" else -1)
+                await asyncio.to_thread(store.set_setting, "steps", value)
+                await _show(msg, await _settings_view())
+        elif data.startswith("cf:"):
+            op = data.split(":", 1)[1]
+            current = S.normalize(await asyncio.to_thread(store.settings))["cfg"]
+            if op == "d":
+                await asyncio.to_thread(store.clear_setting, "cfg")
+                await _show(msg, await _settings_view())
+            elif op in ("+", "-"):
+                value = S.next_cfg(current, 1 if op == "+" else -1)
+                await asyncio.to_thread(store.set_setting, "cfg", value)
+                await _show(msg, await _settings_view())
+        elif data == "ng:e":
+            await _ask_admin_input(msg, uid, INPUT_NEGATIVE, C.ASK_ADMIN_NEGATIVE)
+        elif data == "ng:d":
+            await asyncio.to_thread(store.clear_setting, "negative")
+            await _show(msg, await _settings_view())
+        elif data == "sd:r":
+            await asyncio.to_thread(store.set_setting, "seed", "random")
+            await _show(msg, await _settings_view())
+        elif data == "sd:f":
+            await _ask_admin_input(msg, uid, INPUT_SEED, C.ASK_ADMIN_SEED)
+        elif data == "sr":
+            await asyncio.to_thread(store.reset_settings)
+            await _show(msg, await _settings_view())
+        elif data == "xx":
+            if not await _cancel_admin_input(uid):
+                await _show_text(msg, C.ADMIN_INPUT_CANCELLED)
+        elif data == "tk:a":
+            await _ask_admin_input(msg, uid, INPUT_TOKENS, C.ASK_ADMIN_TOKENS)
+        elif data.startswith("tk:d:"):
+            index = int(data.rsplit(":", 1)[1])
+            if await asyncio.to_thread(store.remove_by_index, index):
+                await _show(msg, await _tokens_view())
+            else:
+                await _show_text(msg, C.TOKEN_BAD)
+        elif data == "tl:a":
+            await _ask_admin_input(msg, uid, INPUT_TEMPLATE, C.ASK_ADMIN_TEMPLATE)
+        elif data.startswith("tl:d:"):
+            tid = int(data.rsplit(":", 1)[1])
+            if await asyncio.to_thread(store.delete_template, tid):
+                await _show(msg, await _templates_view())
+            else:
+                await _show_text(msg, C.TEMPLATE_BAD)
+    except StoreError as e:
+        await msg.answer(_store_error_text(e))
+    return True
+
+
+# ——————————————————— دستورها و رویدادها ———————————————————
 def build_dispatcher() -> Dispatcher:
     dp = Dispatcher()
 
     @dp.message(Command("start", "help"))
     async def cmd_start(m: Message):
-        await m.answer(C.help_for(is_admin(m.from_user.id)))
+        uid = m.from_user.id
+        _forget_pending(uid)
+        await _cancel_admin_input(uid)
+        if await is_admin(uid):
+            await m.answer(C.help_for(True), reply_markup=kb(C.admin_panel_rows()))
+        else:
+            await m.answer(C.help_for(False))
 
     @dp.message(Command("admin"))
     async def cmd_admin(m: Message, bot: Bot):
+        uid = m.from_user.id
+        _forget_pending(uid)
+        await _cancel_admin_input(uid)
         if not cfg.ADMIN_SECRET:
-            await m.answer(_text("این قابلیت فعال نیست."))
+            await m.answer(C.ADMIN_OFF)
             return
         args = (m.text or "").split(maxsplit=1)
-        if len(args) < 2 or args[1].strip() != cfg.ADMIN_SECRET:
-            await m.answer(_text("رمز نادرست است."))
-            return
-        try:
-            get_store().add_admin(m.from_user.id)
-        except StoreError as e:
-            await m.answer(_text(f"خطا در ذخیره‌ی دسترسی: {e}"))
-            return
-        await bot.set_my_commands(
-            [BotCommand(command=c, description=d) for c, d in C.ADMIN_COMMANDS],
-            scope=BotCommandScopeChat(chat_id=m.chat.id),
-        )
-        await m.answer(C.help_for(True))
+        secret = args[1].strip() if len(args) > 1 else ""
+        if secret:
+            if secret != cfg.ADMIN_SECRET:
+                await m.answer(C.ADMIN_BAD_SECRET)
+                return
+            try:
+                await asyncio.to_thread(get_store().add_admin, uid)
+            except StoreError as e:
+                await m.answer(_store_error_text(e))
+                return
+            try:
+                await bot.set_my_commands(
+                    [BotCommand(command=c, description=d) for c, d in C.ADMIN_COMMANDS],
+                    scope=BotCommandScopeChat(chat_id=m.chat.id),
+                )
+            except Exception as e:  # noqa: BLE001 - فقط منوی دستورها است
+                log.warning("set_my_commands failed: %s", type(e).__name__)
+            await m.answer(C.ADMIN_HELP, reply_markup=kb(C.admin_panel_rows()))
+        elif not await is_admin(uid):
+            await m.answer(C.ADMIN_NEED_SECRET)
+        else:
+            await _show_panel(m, edit=False)
 
-    @dp.message(Command(*[c for c, _ in C.ADMIN_COMMANDS if c in C.ADMIN_ONLY_CMDS]))
+    @dp.message(Command(*sorted(C.ADMIN_ONLY_CMDS)))
     async def cmd_admin_only(m: Message):
         uid = m.from_user.id
         cmd = (m.text or "").split()[0].lstrip("/").split("@")[0].lower()
-        if not is_admin(uid):
-            await _admin_only_reply(m)
+        if not await is_admin(uid):
+            await m.answer(C.USER_HELP)
             return
-        if cmd != "addtokens":
-            pending_addtokens.discard(uid)
+        _forget_pending(uid)
+        await _cancel_admin_input(uid)
         args = (m.text or "").split(maxsplit=1)
         arg = args[1].strip() if len(args) > 1 else ""
         try:
             await _run_admin_command(m, cmd, arg, uid)
         except StoreError as e:
-            await m.answer(_text(f"خطای ذخیره‌سازی: {e}"))
+            await m.answer(_store_error_text(e))
 
-    @dp.message(lambda m: bool(m.photo) or bool(
-        m.document and m.document.mime_type and m.document.mime_type.startswith("image")))
+    @dp.message(F.photo | F.document)
     async def on_image(m: Message, bot: Bot):
+        mime = (m.document.mime_type or "") if m.document else ""
         if m.photo:
             file_id, suffix = m.photo[-1].file_id, ".jpg"
-        else:
+        elif m.document and mime.startswith("image"):
             file_id = m.document.file_id
-            suffix = ".png" if m.document.mime_type == "image/png" else ".jpg"
-        tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
-        tmp.close()
-        await bot.download(file_id, destination=tmp.name)
+            suffix = ".png" if mime == "image/png" else ".jpg"
+        else:
+            await m.answer(C.START_WITH_IMAGE)
+            return
         uid = m.from_user.id
         _forget_pending(uid)
-        pending_image[uid] = tmp.name
-        await m.answer(_text("عکس دریافت شد. یکی از گزینه‌ها را انتخاب کنید:"),
-                       reply_markup=_template_keyboard())
+        await _cancel_admin_input(uid)
+        tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
+        tmp.close()
+        try:
+            await bot.download(file_id, destination=tmp.name)
+        except Exception as e:  # noqa: BLE001 - دانلود از تلگرام
+            log.error("download failed: %s: %s", type(e).__name__, e)
+            _remove(tmp.name)
+            await m.answer(C.ERR_DOWNLOAD)
+            return
+        try:
+            templates = await asyncio.to_thread(get_store().templates)
+        except StoreError as e:
+            _remove(tmp.name)
+            await m.answer(_store_error_text(e))
+            return
+        if templates:
+            pending_image[uid] = tmp.name
+            await m.answer(C.PHOTO_READY, reply_markup=kb(C.template_rows(templates)))
+        else:
+            awaiting_prompt[uid] = tmp.name
+            await m.answer(C.PHOTO_NO_TEMPLATES)
 
-    @dp.callback_query(F.data.startswith("tpl:"))
-    async def on_template(q: CallbackQuery):
+    @dp.callback_query(F.data)
+    async def on_callback(q: CallbackQuery, bot: Bot):
         uid = q.from_user.id
-        path = pending_image.pop(uid, None)
-        await q.answer()
-        if not path:
-            await q.message.answer(_text("ابتدا یک عکس بفرستید."))
-            return
-        tpl = get_store().get_template(int(q.data.split(":", 1)[1]))
-        if not tpl:
-            await q.message.answer(_text("این تمپلیت دیگر وجود ندارد. دوباره عکس را بفرستید."))
-            return
-        await run_job(q.message, uid, path, tpl["prompt"], "turbo")
+        data = q.data or ""
+        try:
+            if data.startswith("tpl:"):
+                await _on_template_choice(bot, q, uid)
+            elif data == "custom":
+                await _on_custom(q, uid)
+            elif data.startswith("mode:"):
+                await _on_mode(bot, q, uid)
+            else:
+                if not await _on_admin_callback(q, uid):
+                    await _safe_cb(q)
+        except StoreError as e:
+            await _safe_cb(q)
+            await q.message.answer(_store_error_text(e))
+        except Exception as e:  # noqa: BLE001 - هیچ کلیکی نباید بی‌جواب بماند
+            log.error("callback failed (%s): %s: %s", data, type(e).__name__, e)
+            await _safe_cb(q)
+            await q.message.answer(C.ERR_GENERIC)
 
-    @dp.callback_query(F.data == "custom")
-    async def on_custom(q: CallbackQuery):
-        uid = q.from_user.id
-        path = pending_image.pop(uid, None)
-        await q.answer()
-        if not path:
-            await q.message.answer(_text("ابتدا یک عکس بفرستید."))
-            return
-        awaiting_prompt[uid] = path
-        await q.message.answer(_text("پرامپت خود را بنویسید:"))
-
-    @dp.callback_query(F.data.startswith("mode:"))
-    async def on_mode(q: CallbackQuery):
-        uid = q.from_user.id
-        item = awaiting_mode.pop(uid, None)
-        await q.answer()
-        if not item:
-            await q.message.answer(_text("لطفاً دوباره عکس و پرامپت را بفرستید."))
-            return
-        path, prompt = item
-        mode = "quality" if q.data.endswith("quality") else "turbo"
-        await run_job(q.message, uid, path, prompt, mode)
-
-    @dp.message(lambda m: bool(m.text) and not m.text.startswith("/"))
+    @dp.message(F.text & ~F.text.startswith("/"))
     async def on_text(m: Message):
         uid = m.from_user.id
-        if uid in pending_addtokens and is_admin(uid):
-            try:
-                await m.answer(_text(_add_many_text(m.text)))
-            except StoreError as e:
-                await m.answer(_text(f"خطای ذخیره‌سازی: {e}"))
-            pending_addtokens.discard(uid)
-            return
+        text = (m.text or "").strip()
+        item = admin_input.get(uid)
+        if item and await is_admin(uid):
+            kind, ask, asked_at = item
+            if time.monotonic() - asked_at > INPUT_TTL_S:
+                admin_input.pop(uid, None)
+                await _show_text(ask, C.ADMIN_INPUT_CANCELLED)
+                return
+            else:
+                try:
+                    await _handle_admin_text(m, uid, kind, text, ask)
+                except StoreError as e:
+                    admin_input.pop(uid, None)
+                    await m.answer(_store_error_text(e))
+                return
         if uid in awaiting_prompt:
-            prompt = (m.text or "").strip()
-            if not prompt:
-                await m.answer(_text("پرامپت خالی است. دوباره بنویسید."))
+            if not text:
+                await m.answer(C.PROMPT_EMPTY)
                 return
             path = awaiting_prompt.pop(uid)
-            awaiting_mode[uid] = (path, prompt)
-            await m.answer(_text("حالت ساخت را انتخاب کنید:"), reply_markup=_mode_keyboard())
+            awaiting_mode[uid] = (path, text)
+            await m.answer(C.ASK_MODE, reply_markup=kb(C.mode_rows()))
             return
-        await m.answer(_text("برای شروع، یک عکس بفرستید."))
+        await m.answer(C.START_WITH_IMAGE)
 
     return dp
 
 
-def _forget_pending(uid: int):
-    for d in (pending_image, awaiting_prompt):
-        old = d.pop(uid, None)
-        if old:
-            try:
-                os.remove(old)
-            except OSError:
-                pass
-    awaiting_mode.pop(uid, None)
-    pending_addtokens.discard(uid)
-
-
-def _add_many_text(content: str) -> str:
-    tokens = [line.strip() for line in (content or "").splitlines() if line.strip()]
-    valid = [t for t in tokens if t.startswith("hf_")]
-    invalid = len(tokens) - len(valid)
-    added, dup = get_store().add_many(valid)
-    return (f"افزوده شد: {added}\nتکراری: {dup}\nنامعتبر (بدون hf_): {invalid}")
-
-
+# ——————————————————— دستورهای متنی مدیر ———————————————————
 async def _run_admin_command(m: Message, cmd: str, arg: str, uid: int):
+    store = get_store()
     if cmd == "status":
-        s_now = S.normalize(get_store().settings())
-        await m.answer(_text(
-            f"توکن‌ها: {get_store().count()}\n"
-            f"تمپلیت‌ها: {len(get_store().templates())}\n"
-            f"رزرو هر تولید: {cfg.OMNI_RESERVE_SECONDS} ثانیه\n"
-            f"نسبت تصویر: {s_now['size']}\n"
-            f"steps: {s_now['steps']} | CFG: {s_now['cfg']} | seed: {s_now['seed']}\n"
-            f"Space: {cfg.OMNI_SPACE_BASE}"
-        ))
+        await _show(m, await _status_view(), edit=False)
     elif cmd == "tokens":
-        tokens = get_store().plain_tokens()
-        items = []
-        for i, t in enumerate(tokens, 1):
-            rem = "?"
-            try:
-                info = await asyncio.to_thread(client.quota, t)
-                rem = f"{client.remaining_seconds(info)}s"
-            except Exception:
-                rem = "خطا"
-            items.append({"id": i, "mask": f"{mask(t)}  ({rem})"})
-        await m.answer(C.format_tokens(items, len(tokens)))
+        await _show(m, await _tokens_view(), edit=False)
     elif cmd == "addtoken":
         if not arg.startswith("hf_"):
-            await m.answer(_text("توکن باید با hf_ شروع شود."))
+            await m.answer(C.TOKEN_BAD_PREFIX)
             return
-        ok = get_store().add(arg)
-        await m.answer(_text("توکن افزوده شد." if ok else "این توکن قبلاً ثبت شده است."))
+        ok = await asyncio.to_thread(store.add, arg)
+        await m.answer(C.TOKEN_ADDED if ok else C.TOKEN_DUPLICATE)
     elif cmd == "addtokens":
-        pending_addtokens.add(uid)
-        await m.answer(_text("فهرست توکن‌ها را بفرستید (هر خط یکی). برای لغو، هر دستور دیگری بزنید."))
+        await _ask_admin_input(m, uid, INPUT_TOKENS, C.ASK_ADMIN_TOKENS + "\n\n" + C.ADMIN_CANCEL_HINT)
     elif cmd == "deltoken":
-        if not arg.isdigit() or not get_store().remove_by_index(int(arg) - 1):
-            await m.answer(_text("شماره‌ی توکن نامعتبر است. با /tokens فهرست را ببینید."))
+        if not arg.isdigit() or not await asyncio.to_thread(store.remove_by_index, int(arg) - 1):
+            await m.answer(C.TOKEN_BAD)
             return
-        await m.answer(_text("توکن حذف شد."))
+        await m.answer(C.TOKEN_DELETED)
     elif cmd == "templates":
-        await m.answer(C.format_templates(get_store().templates()))
+        await _show(m, await _templates_view(), edit=False)
     elif cmd == "template_add":
         parsed = C.parse_template_args(arg)
         if not parsed:
-            await m.answer(_text("قالب درست: /template_add عنوان | پرامپت"))
+            await m.answer(C.TEMPLATE_ADD_FORMAT)
             return
-        new_id = get_store().add_template(*parsed)
-        await m.answer(_text(f"تمپلیت {new_id} ثبت شد."))
+        new_id = await asyncio.to_thread(store.add_template, *parsed)
+        await m.answer(C.rtl([C.b(f"✅ تمپلیت {new_id} ثبت شد.")]))
     elif cmd == "template_del":
-        if not arg.isdigit() or not get_store().delete_template(int(arg)):
-            await m.answer(_text("شماره‌ی تمپلیت نامعتبر است. با /templates فهرست را ببینید."))
+        if not arg.isdigit() or not await asyncio.to_thread(store.delete_template, int(arg)):
+            await m.answer(C.TEMPLATE_BAD)
             return
-        await m.answer(_text("تمپلیت حذف شد."))
+        await m.answer(C.TEMPLATE_DELETED)
     elif cmd == "settings":
-        await m.answer(C.format_settings(get_store().settings()))
+        await _show(m, await _settings_view(), edit=False)
     elif cmd == "set":
         parsed = C.parse_set_args(arg)
         if not parsed:
-            await m.answer(_text("قالب درست: /set <کلید> <مقدار> — مثال: /set size 2:3"))
+            await m.answer(C.SET_FORMAT)
             return
         key, value = parsed
         ok, normalized = S.parse_setting(key, value)
         if not ok:
-            await m.answer(_text(normalized))
+            await m.answer(C.rtl([C.esc(normalized)]))
             return
-        get_store().set_setting(key, normalized)
-        await m.answer(_text(
-            f"ذخیره شد: {key} = {normalized}\n"
-            + C.format_settings(get_store().settings())
-        ))
+        await asyncio.to_thread(store.set_setting, key, normalized)
+        text, markup = await _settings_view()
+        await m.answer(
+            C.rtl([C.b(f"✅ {key} = {C.esc(normalized)}")]) + "\n\n" + text,
+            reply_markup=markup,
+        )
     elif cmd == "reset_settings":
-        get_store().reset_settings()
-        await m.answer(_text("تنظیمات به پیش‌فرض برگشت.") + "\n\n"
-                       + C.format_settings(get_store().settings()))
+        await asyncio.to_thread(store.reset_settings)
+        text, markup = await _settings_view()
+        await m.answer(C.SETTINGS_RESET + "\n\n" + text, reply_markup=markup)
 
 
+# ——————————————————— اجرا ———————————————————
 async def main_polling():
     """اجرای ربات با long-polling. استثنا به بیرون پرتاب می‌شود تا app.py تصمیم بگیرد."""
+    global POLLING_STARTED
+    POLLING_STARTED = False
     if not cfg.BOT_TOKEN:
         raise RuntimeError("BOT_TOKEN تنظیم نشده است.")
-    bot = Bot(token=cfg.BOT_TOKEN)
+    # ذخیره‌سازی را همان اول و بیرون از حلقه‌ی رویداد بارگذاری می‌کنیم
+    await ensure_store()
+    bot = Bot(
+        token=cfg.BOT_TOKEN,
+        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+    )
     dp = build_dispatcher()
-    await bot.set_my_commands([BotCommand(command=c, description=d) for c, d in C.USER_COMMANDS])
-    me = await bot.get_me()
-    log.info("ربات تلگرام متصل شد: @%s", me.username)
+    try:
+        await bot.set_my_commands(
+            [BotCommand(command=c, description=d) for c, d in C.USER_COMMANDS]
+        )
+    except Exception as e:  # noqa: BLE001 - منوی دستورها نباید اجرای ربات را متوقف کند
+        log.warning("set_my_commands failed: %s: %s", type(e).__name__, e)
+    try:
+        me = await bot.get_me()
+        log.info("ربات تلگرام متصل شد: @%s", me.username)
+    except Exception as e:  # noqa: BLE001 - polling خودش دوباره تلاش می‌کند
+        log.warning("get_me failed: %s: %s", type(e).__name__, e)
+    POLLING_STARTED = True
     await dp.start_polling(bot, handle_signals=False)

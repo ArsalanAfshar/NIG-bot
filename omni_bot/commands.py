@@ -1,12 +1,17 @@
 """
-commands.py — متن‌ها و منطق خالص دستورات (بدون وابستگی به تلگرام؛ قابل تست)
+commands.py — متن‌ها و منطق خالص دستورات و دکمه‌ها (بدون وابستگی به تلگرام؛ قابل تست)
 
 قوانین نمایش:
-  • کاربر عادی فقط راهنمای ساده را می‌بیند؛ هیچ دستور مدیریتی در متن یا منو نیست.
+  • کاربر عادی فقط راهنمای ساده را می‌بیند؛ هیچ دکمه/متن مدیریتی ندارد.
+  • متن‌ها با parse_mode=HTML در تلگرام فرستاده می‌شوند؛ پس هر مقدار ورودی
+    (عنوان تمپلیت، پرامپت، خطا و…) باید با esc() فرار داده شود.
+  • از Markdown (** یا `) استفاده نمی‌شود.
   • هر خط با نشانه‌ی جهت راست‌به‌چپ (RLM) شروع می‌شود تا خطوط فارسی درست چیده شوند.
-  • از Markdown استفاده نمی‌شود (در تلگرام به صورت متن خام نشان داده می‌شود).
+  • دکمه‌ها به‌صورت List[List[Tuple[label, callback_data]]] ساخته می‌شوند و
+    bot.py آن‌ها را به InlineKeyboardMarkup تبدیل می‌کند.
 """
 
+import html
 from typing import List, Optional, Tuple
 
 from omni_bot import settings as S
@@ -14,47 +19,86 @@ from omni_bot.store import mask
 
 RLM = "\u200f"
 
+Rows = List[List[Tuple[str, str]]]
 
-def _rtl(lines: List[str]) -> str:
+
+def rtl(lines: List[str]) -> str:
+    """هر خط را با RLM شروع می‌کند تا در تلگرام درست چیده شود."""
     return "\n".join(RLM + line for line in lines)
 
 
-USER_HELP = _rtl([
-    "سلام! 👋",
-    "یک عکس بفرستید، سپس یکی از حالت‌های زیر را انتخاب کنید:",
-    "• یکی از تمپلیت‌های آماده",
-    "• یا پرامپت دلخواه خودتان",
+# نام قدیمی (برای سازگاری با کدهای قبلی)
+_rtl = rtl
+
+
+def esc(text) -> str:
+    """فرار دادن متن برای parse_mode=HTML تلگرام."""
+    return html.escape(str(text), quote=False)
+
+
+def b(text) -> str:
+    return f"<b>{text}</b>"
+
+
+# ——————————————— پیام‌های کاربر عادی ———————————————
+USER_HELP = rtl([
+    b("✨ سلام!"),
+    "من عکست رو با هوش مصنوعی ویرایش می‌کنم.",
+    "📸 یک عکس بفرست تا شروع کنیم.",
 ])
 
-ADMIN_HELP = _rtl([
-    "بخش مدیریت:",
-    "/tokens  فهرست توکن‌ها و سهمیه",
-    "/addtoken <توکن>  افزودن یک توکن",
-    "/addtokens  افزودن چند توکن (هر خط یکی)",
-    "/deltoken <شماره>  حذف توکن",
-    "/templates  فهرست تمپلیت‌ها",
-    "/template_add <عنوان> | <پرامپت>  افزودن تمپلیت",
-    "/template_del <شماره>  حذف تمپلیت",
-    "/settings  نمایش تنظیمات ساخت تصویر",
-    "/set <کلید> <مقدار>  تغییر تنظیم (مثال: /set size 2:3)",
-    "/reset_settings  برگرداندن تنظیمات به پیش‌فرض",
-    "/status  وضعیت سرویس",
+PHOTO_READY = rtl([
+    b("🖼 عکس دریافت شد!"),
+    "یکی از گزینه‌های زیر رو انتخاب کن:",
+])
+
+PHOTO_NO_TEMPLATES = rtl([
+    b("🖼 عکس دریافت شد!"),
+    "✍️ پرامپتت رو بنویس تا ویرایش کنم:",
+])
+
+ASK_PROMPT = rtl(["✍️ پرامپتت رو بنویس — فارسی یا انگلیسی:"])
+ASK_MODE = rtl([b("🎛 حالت ساخت رو انتخاب کن:")])
+STATUS_GENERATING = rtl(["⏳ در حال ساخت تصویر…"])
+RESULT_CAPTION = rtl([b("✅ تصویر آماده شد!")])
+
+ERR_GENERIC = rtl(["😔 ساخت تصویر انجام نشد.", "یک بار دیگه امتحان کن."])
+ERR_NO_QUOTA = rtl(["⏳ سهمیه‌ی امروز تمام شد.", "بعد از ریست شدن سهمیه دوباره امتحان کن."])
+ERR_NO_TOKENS = rtl(["😔 هنوز توکنی ثبت نشده."])
+ERR_DOWNLOAD = rtl(["😔 دریافت عکس انجام نشد.", "یک بار دیگه بفرست."])
+NEED_IMAGE = rtl(["📸 اول یک عکس بفرست."])
+NEED_IMAGE_AGAIN = rtl(["لطفاً دوباره عکس و پرامپت را بفرست."])
+PROMPT_EMPTY = rtl(["پرامپت خالی است. دوباره بنویس."])
+STALE_TEMPLATE = rtl(["این تمپلیت دیگر وجود ندارد. دوباره عکس را بفرست."])
+START_WITH_IMAGE = rtl(["📸 برای شروع یک عکس بفرست."])
+
+# ——————————————— پیام‌های مدیریتی ———————————————
+ADMIN_HELP = rtl([
+    b("🛠 پنل مدیریت"),
+    "برای باز کردن پنل با دکمه‌ها: /admin",
+    "دستورها هم کار می‌کنند:",
+    "/settings  تنظیمات ساخت",
+    "/tokens  توکن‌ها",
+    "/templates  تمپلیت‌ها",
+    "/status  وضعیت",
+    "/set <کلید> <مقدار>",
+    "/reset_settings",
 ])
 
 USER_COMMANDS = [("start", "شروع"), ("help", "راهنما")]
 ADMIN_COMMANDS = USER_COMMANDS + [
-    ("tokens", "فهرست توکن‌ها"),
+    ("admin", "پنل مدیریت"),
+    ("tokens", "توکن‌ها"),
     ("addtoken", "افزودن توکن"),
     ("addtokens", "افزودن چند توکن"),
     ("deltoken", "حذف توکن"),
-    ("templates", "فهرست تمپلیت‌ها"),
+    ("templates", "تمپلیت‌ها"),
     ("template_add", "افزودن تمپلیت"),
     ("template_del", "حذف تمپلیت"),
-    ("settings", "تنظیمات ساخت تصویر"),
+    ("settings", "تنظیمات ساخت"),
     ("set", "تغییر تنظیم"),
     ("reset_settings", "بازنشانی تنظیمات"),
-    ("status", "وضعیت سرویس"),
-    ("admin", "ورود مدیر"),
+    ("status", "وضعیت"),
 ]
 ADMIN_ONLY_CMDS = {
     "tokens", "addtoken", "addtokens", "deltoken",
@@ -79,47 +123,6 @@ def parse_template_args(args: str) -> Optional[Tuple[str, str]]:
     return title, prompt
 
 
-def format_tokens(items: List[dict], count: int) -> str:
-    if count == 0:
-        return _rtl(["هنوز توکنی ثبت نشده است."])
-    lines = [f"تعداد توکن‌ها: {count}"]
-    for item in items:
-        lines.append(f"{item['id']}. {item['mask']}")
-    return _rtl(lines)
-
-
-def format_templates(templates: List[dict]) -> str:
-    if not templates:
-        return _rtl(["هنوز تمپلیتی ثبت نشده است.", "با /template_add عنوان | پرامپت اضافه کنید."])
-    lines = ["تمپلیت‌ها:"]
-    for t in templates:
-        lines.append(f"{t['id']}. {t['title']}")
-    return _rtl(lines)
-
-
-def mask_for_display(token: str) -> str:
-    return mask(token)
-
-
-# ——————————————— تنظیمات ساخت تصویر ———————————————
-_SETTING_LABELS = {
-    "size": "نسبت تصویر (size)",
-    "steps": "تعداد step",
-    "cfg": "CFG",
-    "negative": "پرامپت منفی",
-    "seed": "seed",
-}
-
-_SIZE_LABELS = {
-    "auto": "خودکار (نزدیک‌ترین نسبت به عکس ورودی)",
-    "1:1": "مربع ۱:۱",
-    "2:3": "عمودی ۲:۳",
-    "3:2": "افقی ۳:۲",
-    "9:16": "عمودی ۹:۱۶",
-    "16:9": "افقی ۱۶:۹",
-}
-
-
 def parse_set_args(args: str) -> Optional[Tuple[str, str]]:
     """«کلید مقدار» را به (کلید، مقدار) تبدیل می‌کند. مقدار می‌تواند فاصله داشته باشد."""
     parts = (args or "").strip().split(maxsplit=1)
@@ -132,32 +135,256 @@ def parse_set_args(args: str) -> Optional[Tuple[str, str]]:
     return key, value
 
 
-def _show_value(key: str, value: str) -> str:
-    if key == "size":
-        return _SIZE_LABELS.get(value, value)
-    if key == "steps":
-        return "پیش‌فرض حالت (سریع ۸ / کیفیت ۳۵)" if value == "default" else value
-    if key == "cfg":
-        return "پیش‌فرض حالت (سریع ۱ / کیفیت ۵)" if value == "default" else value
-    if key == "negative":
-        return "پیش‌فرض" if value == "default" else value
-    if key == "seed":
-        return "تصادفی (هر بار تازه)" if value == "random" else value
+def mask_for_display(token: str) -> str:
+    return mask(token)
+
+
+# ——————————————— برچسب‌های تنظیمات ———————————————
+_SIZE_LABELS = {
+    "auto": "خودکار (از خود عکس)",
+    "1:1": "مربع ۱:۱",
+    "2:3": "عمودی ۲:۳",
+    "3:2": "افقی ۳:۲",
+    "9:16": "عمودی ۹:۱۶",
+    "16:9": "افقی ۱۶:۹",
+}
+_SIZE_SHORT = {
+    "auto": "خودکار",
+    "1:1": "۱:۱",
+    "2:3": "۲:۳",
+    "3:2": "۳:۲",
+    "9:16": "۹:۱۶",
+    "16:9": "۱۶:۹",
+}
+SIZE_ORDER = ("auto", "1:1", "2:3", "3:2", "9:16", "16:9")
+
+
+def size_label(value: str) -> str:
+    return _SIZE_LABELS.get(value, value)
+
+
+def steps_label(value: str) -> str:
+    if value == "default":
+        return "پیش‌فرض (سریع ۸ / کیفیت ۳۵)"
     return value
 
 
-def format_settings(stored: Optional[dict]) -> str:
-    current = S.normalize(stored)
-    lines = ["تنظیمات فعلی ساخت تصویر:"]
-    for key in S.SETTING_KEYS:
-        lines.append(f"• {_SETTING_LABELS[key]}: {_show_value(key, current[key])}")
+def cfg_label(value: str) -> str:
+    if value == "default":
+        return "پیش‌فرض (سریع ۱ / کیفیت ۵)"
+    return value
+
+
+def negative_label(value: str) -> str:
+    if value == "default":
+        return "پیش‌فرض"
+    text = value if len(value) <= 32 else value[:31] + "…"
+    return esc(text)
+
+
+def seed_label(value: str) -> str:
+    return "تصادفی" if value == "random" else value
+
+
+# ——————————————— دکمه‌های مسیر کاربر ———————————————
+def template_rows(templates: List[dict]) -> Rows:
+    """دکمه‌ی هر تمپلیت + دکمه‌ی پرامپت دلخواه."""
+    rows: Rows = [[(t["title"], f"tpl:{t['id']}")] for t in templates]
+    rows.append([("✍️ پرامپت دلخواه", "custom")])
+    return rows
+
+
+def mode_rows() -> Rows:
+    return [[("⚡ سریع", "mode:turbo"), ("🎯 کیفیت بالاتر", "mode:quality")]]
+
+
+# ——————————————— متن و دکمه‌های پنل مدیریت ———————————————
+def admin_panel_rows() -> Rows:
+    return [[("🛠 پنل مدیریت", "ap")]]
+
+
+def panel_text(count_tokens: int, count_templates: int, stored_settings: Optional[dict]) -> str:
+    st = S.normalize(stored_settings)
+    return rtl([
+        b("🛠 پنل مدیریت"),
+        "",
+        f"🎫 توکن‌ها: {count_tokens}    📋 تمپلیت‌ها: {count_templates}",
+        f"🖼 نسبت تصویر: {size_label(st['size'])}",
+        f"🔧 step: {steps_label(st['steps'])}",
+        f"🎚 CFG: {cfg_label(st['cfg'])} | 🎲 seed: {seed_label(st['seed'])}",
+    ])
+
+
+def panel_rows() -> Rows:
+    return [
+        [("⚙️ تنظیمات ساخت", "ast"), ("📊 وضعیت", "as")],
+        [("🎫 توکن‌ها", "tk"), ("📋 تمپلیت‌ها", "tl")],
+    ]
+
+
+def settings_text(stored_settings: Optional[dict]) -> str:
+    st = S.normalize(stored_settings)
+    return rtl([
+        b("⚙️ تنظیمات ساخت تصویر"),
+        "",
+        f"🖼 نسبت تصویر: {size_label(st['size'])}",
+        f"🔧 تعداد step: {steps_label(st['steps'])}",
+        f"🎚 CFG: {cfg_label(st['cfg'])}",
+        f"🚫 پرامپت منفی: {negative_label(st['negative'])}",
+        f"🎲 seed: {seed_label(st['seed'])}",
+        "",
+        "روی دکمه‌های زیر بزن:",
+    ])
+
+
+def settings_rows(stored_settings: Optional[dict]) -> Rows:
+    st = S.normalize(stored_settings)
+    size_row = [
+        (("✓ " if st["size"] == code else "") + _SIZE_SHORT[code], f"sz:{code}")
+        for code in SIZE_ORDER
+    ]
+    seed_random = st["seed"] == "random"
+    return [
+        size_row[:3],
+        size_row[3:],
+        [("➖ step", "st:-"), ("➕ step", "st:+"), ("↺ پیش‌فرض", "st:d")],
+        [("➖ CFG", "cf:-"), ("➕ CFG", "cf:+"), ("↺ پیش‌فرض", "cf:d")],
+        [("✏️ پرامپت منفی", "ng:e"), ("🚫 پیش‌فرض", "ng:d")],
+        [
+            ("✓ 🎲 تصادفی" if seed_random else "🎲 تصادفی", "sd:r"),
+            ("✓ 🔢 ثابت" if not seed_random else "🔢 ثابت", "sd:f"),
+        ],
+        [("↩️ پنل مدیریت", "ap"), ("♻️ بازنشانی همه", "sr")],
+    ]
+
+
+def tokens_text(items: List[dict], count: int) -> str:
+    if count == 0:
+        return rtl([
+            b("🎫 توکن‌ها"),
+            "",
+            "هنوز توکنی ثبت نشده.",
+            "با دکمه‌ی «➕ افزودن توکن» اضافه کن.",
+        ])
+    lines = [b(f"🎫 توکن‌ها ({count})"), ""]
+    for item in items:
+        lines.append(f"{item['id']}. {esc(item['mask'])}  ({esc(item['quota'])})")
     lines.append("")
-    lines.append("تغییر: /set <کلید> <مقدار>")
-    lines.append("مثال‌ها:")
-    lines.append("/set size auto   یا   /set size 2:3")
-    lines.append("/set steps 12   یا   /set steps default")
-    lines.append("/set cfg 4.5   یا   /set cfg default")
-    lines.append("/set negative deformed, blurry   یا   /set negative default")
-    lines.append("/set seed random   یا   /set seed 12345")
-    lines.append("سایزها: auto, 1:1, 2:3, 3:2, 9:16, 16:9")
-    return _rtl(lines)
+    lines.append("سهمیه‌ی هر توکن در پرانتز است.")
+    return rtl(lines)
+
+
+def tokens_rows(items: List[dict], count: int) -> Rows:
+    delete_row = [(f"🗑 {item['id']}", f"tk:d:{item['id'] - 1}") for item in items]
+    rows = [delete_row[i:i + 5] for i in range(0, len(delete_row), 5)]
+    rows.append([("➕ افزودن توکن", "tk:a"), ("↩️ پنل مدیریت", "ap")])
+    return rows
+
+
+def templates_text(templates: List[dict]) -> str:
+    if not templates:
+        return rtl([
+            b("📋 تمپلیت‌ها"),
+            "",
+            "هنوز تمپلیتی ثبت نشده.",
+            "با دکمه‌ی «➕ افزودن تمپلیت» اضافه کن.",
+        ])
+    lines = [b(f"📋 تمپلیت‌ها ({len(templates)})"), ""]
+    for t in templates:
+        prompt = t["prompt"] if len(t["prompt"]) <= 70 else t["prompt"][:69] + "…"
+        lines.append(f"{t['id']}. {esc(t['title'])}")
+        lines.append(f"    {esc(prompt)}")
+    return rtl(lines)
+
+
+def templates_rows(templates: List[dict]) -> Rows:
+    delete_row = [(f"🗑 {t['id']}", f"tl:d:{t['id']}") for t in templates]
+    rows = [delete_row[i:i + 5] for i in range(0, len(delete_row), 5)]
+    rows.append([("➕ افزودن تمپلیت", "tl:a"), ("↩️ پنل مدیریت", "ap")])
+    return rows
+
+
+def status_text(
+    count_tokens: int,
+    count_templates: int,
+    stored_settings: Optional[dict],
+    reserve_seconds: int,
+    space_base: str,
+) -> str:
+    st = S.normalize(stored_settings)
+    return rtl([
+        b("📊 وضعیت ربات"),
+        "",
+        "🤖 ربات: فعال ✅",
+        f"🎫 توکن‌ها: {count_tokens}    📋 تمپلیت‌ها: {count_templates}",
+        f"🖼 نسبت تصویر: {size_label(st['size'])}",
+        f"🔧 step: {steps_label(st['steps'])}",
+        f"🎚 CFG: {cfg_label(st['cfg'])}",
+        f"⏱ رزرو هر ساخت: {reserve_seconds} ثانیه",
+        f"🌐 Space مدل: {esc(space_base)}",
+    ])
+
+
+def status_rows() -> Rows:
+    return [
+        [("🔄 به‌روزرسانی", "as"), ("↩️ پنل مدیریت", "ap")],
+    ]
+
+
+# ——————————————— متن‌های ورودی ادمین ———————————————
+ASK_ADMIN_TOKENS = rtl([
+    b("🎫 افزودن توکن"),
+    "",
+    "توکن‌ها را هر کدام در یک خط بفرست (با hf_ شروع می‌شوند):",
+])
+
+ASK_ADMIN_TEMPLATE = rtl([
+    b("📋 افزودن تمپلیت"),
+    "",
+    "به این شکل بفرست:",
+    "عنوان | پرامپت",
+    "",
+    "مثال:",
+    "عکس انیمه | anime style portrait, soft light, detailed",
+])
+
+ASK_ADMIN_NEGATIVE = rtl([
+    b("🚫 پرامپت منفی"),
+    "",
+    "متن پرامپت منفی را بفرست (فقط در حالت «کیفیت بالا» اثر دارد).",
+    "برای برگشت به پیش‌فرض بنویس: پیش‌فرض",
+])
+
+ASK_ADMIN_SEED = rtl([
+    b("🔢 seed ثابت"),
+    "",
+    "یک عدد بفرست (۰ تا 2147483647).",
+    "برای تصادفی شدن دوباره بنویس: تصادفی",
+])
+
+ADMIN_CANCEL_HINT = rtl(["برای لغو، دکمه‌ی «❌ لغو» یا هر دستور دیگری را بزن."])
+ADMIN_INPUT_CANCELLED = rtl(["لغو شد."])
+ADMIN_SET_DONE = rtl(["ذخیره شد ✅"])
+
+ADMIN_OFF = rtl(["این قابلیت فعال نیست."])
+ADMIN_NEED_SECRET = rtl(["برای ورود مدیر: /admin <رمز>"])
+ADMIN_BAD_SECRET = rtl(["رمز نادرست است."])
+
+TOKEN_ADDED = rtl([b("✅ توکن افزوده شد.")])
+TOKEN_DUPLICATE = rtl(["این توکن قبلاً ثبت شده است."])
+TOKEN_BAD_PREFIX = rtl(["توکن باید با hf_ شروع شود."])
+TOKEN_DELETED = rtl([b("🗑 توکن حذف شد.")])
+TOKEN_BAD = rtl(["شماره‌ی توکن نامعتبر است. با /tokens فهرست را ببین."])
+
+TEMPLATE_ADD_FORMAT = rtl(["قالب درست:", "/template_add عنوان | پرامپت"])
+TEMPLATE_DELETED = rtl([b("🗑 تمپلیت حذف شد.")])
+TEMPLATE_BAD = rtl(["شماره‌ی تمپلیت نامعتبر است. با /templates فهرست را ببین."])
+
+SET_FORMAT = rtl(["قالب درست:", "/set <کلید> <مقدار>", "مثال: /set size 2:3"])
+SETTINGS_RESET = rtl([b("♻️ تنظیمات به پیش‌فرض برگشت.")])
+
+STORE_ERROR_TITLE = b("خطای ذخیره‌سازی")
+
+
+def admin_cancel_rows() -> Rows:
+    return [[("❌ لغو", "xx")]]
