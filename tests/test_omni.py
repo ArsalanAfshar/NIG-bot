@@ -151,6 +151,31 @@ def test_headers_use_x_hf_authorization():
     assert "Authorization" not in h
 
 
+def test_api_headers_use_authorization():
+    assert client._api_headers("hf_abc") == {"Authorization": "Bearer hf_abc"}
+
+
+def test_quota_sends_authorization_header(monkeypatch):
+    seen = {}
+
+    class R:
+        status_code = 200
+
+        def json(self):
+            return {"current": 300, "base": 300}
+
+    def fake_get(url, headers=None, timeout=None):
+        seen["url"] = url
+        seen["headers"] = headers
+        return R()
+
+    monkeypatch.setattr(client.requests, "get", fake_get)
+    info = client.quota("hf_abc")
+    assert client.remaining_seconds(info) == 300
+    assert seen["url"] == client.QUOTA_URL
+    assert seen["headers"] == {"Authorization": "Bearer hf_abc"}
+
+
 def test_parse_complete_list_and_dict():
     assert client.parse_complete([{"url": "https://x/a.png"}, "info"]) == "https://x/a.png"
     assert client.parse_complete({"path": "/file=b.png"}) == "/file=b.png"

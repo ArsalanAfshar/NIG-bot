@@ -8,10 +8,12 @@ client.py — ارتباط HTTP با Space مدل Qwen-Image 2.1 Uncensored Omni
   3) دریافت نتیجه (SSE):    GET  {base}/gradio_api/call/{api_name}/{event_id}
   4) دانلود خروجی:          GET  <url برگشتی>
 
-نکته‌ی حیاتی: هدر «X-HF-Authorization: Bearer <token>» در همه‌ی مراحل ارسال می‌شود.
-پروکسی Hugging Face این هدر را می‌خواند و حذف می‌کند: سهمیه‌ی ZeroGPU همان اکانت
-شمرده می‌شود، ولی خود توکن به کد Space نمی‌رسد. (هدر «Authorization» به کد Space
-هم می‌رسد و نباید با توکن کاربر پر شود.)
+نکته‌ی حیاتی: درخواست‌های Space (آپلود، فراخوانی، SSE، دانلود) با هدر
+«X-HF-Authorization: Bearer <token>» می‌روند. پروکسی Hugging Face این هدر را می‌خواند و
+حذف می‌کند: سهمیه‌ی ZeroGPU همان اکانت شمرده می‌شود، ولی خود توکن به کد Space نمی‌رسد.
+(هدر «Authorization» به کد Space هم می‌رسد و نباید با توکن کاربر پر شود.)
+اما APIهای خود Hub (خواندن سهمیه از huggingface.co/api/...) پشت آن پروکسی نیستند و
+باید با هدر «Authorization: Bearer <token>» صدا زده شوند.
 
 پارامترهای endpoint (build_payload) باید با تعریف تابع در Space یکی باشد. آن را از
 صفحه‌ی «Use via API» همان Space یا آدرس {base}/gradio_api/info بخوانید و در صورت
@@ -45,6 +47,14 @@ def _headers(token: str) -> dict:
     return {"X-HF-Authorization": f"Bearer {token}"}
 
 
+def _api_headers(token: str) -> dict:
+    """هدر احراز هویت APIهای خود Hub (مثل endpoint سهمیه).
+
+    این endpointها پشت پروکسی Space نیستند و فقط هدر «Authorization» را می‌شناسند.
+    """
+    return {"Authorization": f"Bearer {token}"}
+
+
 def _endpoint_path(api_name: str) -> str:
     return api_name.lstrip("/")
 
@@ -61,7 +71,7 @@ def _is_quota_status(r) -> bool:
 
 def quota(token: str, timeout: float = 20) -> dict:
     """خواندن سهمیه‌ی ZeroGPU: شامل current (ثانیه‌ی باقی‌مانده) و resets_at."""
-    r = requests.get(QUOTA_URL, headers=_headers(token), timeout=timeout)
+    r = requests.get(QUOTA_URL, headers=_api_headers(token), timeout=timeout)
     if _is_quota_status(r):
         raise QuotaExceededError(f"quota: {r.status_code}")
     if r.status_code != 200:
